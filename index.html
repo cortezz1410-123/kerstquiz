@@ -1660,7 +1660,7 @@ function createStore(o) {
     c.seen.set(path, kOf(e));
     const sess = c.sess;
     let bytes;
-    try { bytes = await encrypt({p: path, d: e.d, v: e.v, w: e.w}); } catch (err) { return; }
+    try { bytes = await encrypt({p: path, d: e.d, v: e.v, w: e.w, s: Date.now()}); } catch (err) { return; }
     if (c.sess !== sess || c.state !== 'up') return;
     c.publish(o.prefix + '/' + path, bytes, true);
   }
@@ -1676,6 +1676,11 @@ function createStore(o) {
       for (const c of conns) if (c.state === 'up' && c.synced && c.seen.get(path) !== kOf(e)) pub(c, path, e);
     }, 300));
   }
+  function helloSoon(c) {
+    clearTimeout(c.helloT);
+    const sess = c.sess;
+    c.helloT = setTimeout(() => { if (c.sess === sess && c.state === 'up' && c.synced) { c.seen = new Map(); heal(c); } }, 700);
+  }
   function clock(at) {
     samples.push(at - Date.now()); if (samples.length > 8) samples.shift();
     const est = Math.max(...samples);
@@ -1686,7 +1691,11 @@ function createStore(o) {
   async function onMsg(c, topic, payload, retained) {
     if (!topic.startsWith(o.prefix + '/')) return;
     const path = topic.slice(o.prefix.length + 1);
-    if (path.startsWith('sys/')) { if (path === 'sys/sync/' + c.cid && c.onMarker) c.onMarker(); return; }
+    if (path.startsWith('sys/')) {
+      if (path === 'sys/sync/' + c.cid && c.onMarker) c.onMarker();
+      else if (o.host && path.startsWith('sys/hello/') && c.synced) helloSoon(c);
+      return;
+    }
     if (path.startsWith('quiz/') || !payload.length) return;
     const sess = c.sess;
     c.pending++;
@@ -1699,7 +1708,7 @@ function createStore(o) {
     if (m.w === o.uid) { if (retained) c.kept = true; else if (cmp === 0) c.echo = true; }
     if (cmp > 0) {
       cache.set(path, {d: m.d === undefined ? null : m.d, v: m.v, w: m.w});
-      if (path === 'game/state' && !retained && m.w !== o.uid && m.d && typeof m.d.at === 'number') clock(m.d.at);
+      if (path === 'game/state' && !retained && m.w !== o.uid && typeof m.s === 'number') clock(m.s);
       changed(path);
       if (o.host) relaySoon(path);
     } else if (cmp < 0 && owns(path) && c.synced && c.sess === sess) pub(c, path, cur);
@@ -1710,10 +1719,11 @@ function createStore(o) {
   }
   function synced(c) {
     heal(c);
+    if (!o.host) c.publish(o.prefix + '/sys/hello/' + c.cid, te.encode('1'), false);
     if (!ready) {
       ready = true;
       for (const l of listeners) l.fire();
-      setTimeout(roomCheck, 2500);
+      setTimeout(roomCheck, 4000);
     }
     if (o.host && !(cache.get('game/room') || {}).d) localWrite('game/room', {created: Date.now()});
     net();
