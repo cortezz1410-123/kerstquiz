@@ -10,6 +10,11 @@ Quiz-app voor een familiequiz met kerst. Elk team antwoordt op zijn eigen gsm, z
 ## Op de avond zelf
 
 - Laat elk toestel de pagina herladen als er net iets aan de quiz gewijzigd is. Oude en nieuwe versies zien elkaar niet.
+- Kijk in het jurypaneel bij **Alles klaar?** of servers, teams, tv en geluid in orde zijn. Browsers spelen pas geluid na één klik op het tv-scherm.
+- Meerkeuze en waar/niet waar sluiten **vanzelf** drie seconden nadat elk team gekozen heeft. Getypte antwoorden wachten op de timer of de jury. Uitzetten kan onder de timer.
+- Na elke ronde staat er hoelang het nog duurt, met een knop **Naar de finale** om vroeger te stoppen.
+- Staat er **gsm niet verbonden** bij een team, laat dat team de pagina dan opnieuw openen.
+- Maak je een nieuwe code, dan gaan open gsm's en tv-schermen vanzelf mee; teams tikken enkel nog op Meedoen.
 - Valt een gsm uit? Open op een andere gsm de teamlink en typ de **overnamecode**. Die staat in het jurypaneel bij Teams.
 - Kwam een antwoord te laat binnen, dan staat er bij de jury een knop **Toch meetellen**.
 

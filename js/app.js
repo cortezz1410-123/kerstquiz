@@ -10,8 +10,9 @@ const S = {noDb:false, readOnly:false, slow:false, err:null, writeErr:null,
   loaded:{state:false, book:false, teams:false, answers:false, quiz:false, my:false}};
 let db = null, user = null, me = null, owner = false, mode = 'team', connected = false;
 let drafts = {}, juryTab = 'nu', modal = null, teamEdit = false, showAllRev = false, autoT = null, bookT = null, slowT = null;
-let busy = false, firedKey = '', timerPref = 45;
+let busy = false, firedKey = '', timerPref = 45, autoPref = true;
 try { const v = localStorage.getItem('kq-timer'); if (v != null && !isNaN(Number(v))) timerPref = Number(v); } catch (e) {}
+try { autoPref = localStorage.getItem('kq-auto') !== '0'; } catch (e) {}
 const TIMERS = [0, 20, 30, 45, 60];
 
 /* ---------- timer ---------- */
@@ -91,8 +92,15 @@ function countQs(short) {
 }
 const roundById = id => rounds().find(r => r.id === id) || null;
 function qById(qid) { for (const r of rounds()) for (const q of (r.questions || [])) if (q.id === qid) return [r, q]; return [null, null]; }
-const teamIds = () => Object.keys(S.teams).sort((a, b) => (S.teams[a].joinedAt || 0) - (S.teams[b].joinedAt || 0));
-const tName = id => S.teams[id]?.name || 'Team';
+const teamIds = () => Object.keys(S.teams).sort((a, b) => (S.teams[a].joinedAt || 0) - (S.teams[b].joinedAt || 0) || (a < b ? -1 : 1));
+/* Two phones can choose the same name at the same moment: the later one gets a number. */
+const tName = id => {
+  const t = S.teams[id], n = t?.name || 'Team', k = normF(n);
+  const same = t ? Object.keys(S.teams).filter(x => normF(S.teams[x].name) === k) : [];
+  return same.length < 2 ? n : [n, ...same.map((_, i) => `${n} (${i + 2})`)][teamIds().filter(x => same.includes(x)).indexOf(id)];
+};
+const nameTaken = (n, but) => Object.keys(S.teams).some(x => x !== but && normF(S.teams[x].name) === normF(n));
+const emojiTaken = (e, but) => Object.keys(S.teams).some(x => x !== but && S.teams[x].emoji === e);
 const isPaper = id => !!S.teams[id]?.paper;
 const paperOf = i => 'p' + (((i % 8) + 8) % 8);
 const teamPaper = id => paperOf(teamIds().indexOf(id));
@@ -127,6 +135,21 @@ function tvThumb(q) {
   return src ? `<img class="th" src="${esc(src)}" alt="" data-q="${esc(q.id)}" onerror="kqImgErr(this)">` : '';
 }
 const nowT = () => (window.kqNow ? window.kqNow() : Date.now());
+
+/* The tv fetches the photos of the next questions ahead of time, one by one, so they are there with the question. */
+const ahead = new Map(); let aheadBusy = false;
+function preload() {
+  if (mode !== 'tv' || aheadBusy || !S.quiz) return;
+  const rs = rounds(), s = st(), i = Math.max(0, rs.findIndex(r => r.id === s.round)), qs = rs[i]?.questions || [], k = qs.findIndex(q => q.id === s.qid);
+  const list = [...qs.slice(k + 1), ...qs.slice(0, k + 1), ...rs.slice(i + 1).flatMap(r => r.questions || []).slice(0, 4)];
+  const src = list.map(picSrc).find(u => { const a = u && ahead.get(u); return u && (!a || (!a.ok && a.n < 3 && Date.now() > a.next)); });
+  if (!src) return;
+  const a = ahead.get(src) || {n: 0}; ahead.set(src, a);
+  aheadBusy = true; a.img = new Image();
+  a.img.onload = () => { a.ok = true; aheadBusy = false; preload(); };
+  a.img.onerror = () => { a.n++; a.next = Date.now() + 5000; aheadBusy = false; setTimeout(preload, 5100); preload(); };
+  a.img.src = src;
+}
 
 /* ---------- numbers: 1.250 and 1 250 are thousands, 3,5 and 3.5 are decimals ---------- */
 const NUM_RE = /[1-9]\d{0,2}(?:[ .]\d{3})+(?!\d)(?:,\d+)?|\d+(?:[.,]\d+)?/;
@@ -332,6 +355,7 @@ async function connect() {
 function pickMode() {
   const h = location.hash.slice(1);
   mode = owner ? (['jury', 'tv', 'team'].includes(h) ? h : 'jury') : 'team';
+  window.kqPing?.();
   sched();
 }
 addEventListener('hashchange', pickMode);
@@ -366,12 +390,12 @@ function closeThen(next) {
   if (busy) return;
   if (!(s.open && s.qid)) { if (lockPending()) lockAnswers(s.qid, s.shut); next?.(); return; }
   busy = true;
-  const shut = nowT();
+  const shut = nowT(), wait = everyone(s) ? 800 : 3000; /* nothing left to wait for when all answers are in */
   putState(Object.assign({}, s, {open: false, timer: null, shut}));
   setTimeout(() => {
     lockAnswers(s.qid, shut);
     busy = false; sched(); next?.();
-  }, 3000);
+  }, wait);
 }
 function lockAnswers(qid, shut) {
   const b = bookNow(), s = st(); lockQ(qid, b);
@@ -385,12 +409,23 @@ function recoverLock() {
 }
 const canRun = () => owner && !busy && S.quiz && S.loaded.book && S.loaded.state && S.loaded.teams && S.loaded.answers;
 /* When the time is up the jury screen closes the question. If that is asleep, the tv screen does it a little later. */
-let lastBeat = Date.now(), wokeAt = 0;
+let lastBeat = Date.now(), wokeAt = 0, allSig = '', allAt = 0;
+/* Every team that can answer did so. Typed answers are left to the timer or the jury: somebody may still be typing. */
+function everyone(s) {
+  const q = s.open && s.qid ? qById(s.qid)[1] : null;
+  if (!q || !['mc', 'tf'].includes(s.pub?.kind)) return false;
+  const who = teamIds().filter(id => !q.ownerIds?.includes(id));
+  return who.some(id => !isPaper(id)) && who.every(id => S.answers[id]?.[s.qid]?.v != null);
+}
 function autoClose() {
   const now = Date.now(); if (now - lastBeat > 3000) wokeAt = now; lastBeat = now;
   const s = S.state;
-  if (!canRun() || !s?.open || !s.qid || s.phase !== 'question' || !s.timer) return;
-  if (nowT() - s.timer.end < (mode === 'jury' ? 0 : 4000)) return;
+  if (!canRun() || !s?.open || !s.qid || s.phase !== 'question') return;
+  /* All answers in: three quiet seconds to change your mind, then the question closes. */
+  const sig = s.auto && everyone(s) ? s.qid + JSON.stringify(teamIds().map(id => S.answers[id]?.[s.qid])) : '';
+  if (sig !== allSig) { allSig = sig; allAt = now; }
+  const late = mode === 'jury' ? 0 : 4000;
+  if (!(sig && now - allAt >= 3000 + late) && !(s.timer && nowT() - s.timer.end >= late)) return;
   if (now - wokeAt < 4000 || !(window.kqOnline?.() ?? true)) return; /* first hear what happened meanwhile */
   closeThen(null);
 }
@@ -423,9 +458,10 @@ function doOpenQ(qid) {
     for (const t of Object.keys(S.teams)) if (S.teams[t].joker === r.id) set.add(t);
     b.jokers[r.id] = [...set]; b.jsnap[r.id] = true;
   }
+  const again = !!b.q[qid];
   (b.qat ??= {})[qid] = nowT();
   putBook(b);
-  putState({phase: 'question', round: r.id, qid, open: true, reveal: false, board: false, stage: null, timer: newTimer(timerPref), pub: qPub(r, q, r.questions.indexOf(q))});
+  putState({phase: 'question', round: r.id, qid, open: true, reveal: false, board: false, stage: null, auto: autoPref && !again, timer: newTimer(timerPref), pub: qPub(r, q, r.questions.indexOf(q))});
 }
 function lockNow() { closeThen(null); }
 function toggleShort(on) {
@@ -437,18 +473,30 @@ function toggleShort(on) {
     putState(Object.assign({}, s, {pub: q ? qPub(r, q, r.questions.indexOf(q)) : roundPub(r)}));
   }
 }
-function playMinutes(short) {
-  const rs = roundsRaw();
-  const games = rs.filter(r => r.kind === 'act').reduce((n, r) => n + (r.stages || r.items || []).filter(x => !short || !x.res).length, 0);
-  const know = rs.filter(r => r.kind !== 'act' && r.kind !== 'tie').length;
-  return countQs(short) * 1.1 + games * 2.5 + know * 3 + 25;
+/* A rough guess per round: a knowledge question takes a good minute, a game two and a half. */
+function roundMinutes(r, short) {
+  if (r.kind === 'tie') return 0;
+  const n = (r.kind === 'act' ? r.stages || r.items : r.kind === 'fam' ? r.prompts : r.questions) || [], k = n.filter(x => !short || !x.res).length;
+  return r.kind === 'act' ? k * 2.5 : k * 1.1 + 3;
 }
-const fmtDur = m => { const h = Math.floor(m / 60), r = Math.round((m - h * 60) / 15) * 15; return r === 60 ? `${h + 1}u` : `${h}u${r ? String(r).padStart(2, '0') : ''}`; };
+const playMinutes = short => roundsRaw().reduce((n, r) => n + roundMinutes(r, short), 25);
+const fmtDur = (m, step = 15) => { const t = Math.max(step, Math.round(m / step) * step), h = Math.floor(t / 60), r = t % 60; return h ? `${h}u${r ? String(r).padStart(2, '0') : ''}` : `${r} min`; };
+const isPlayed = r => r.kind === 'act' ? Object.keys(S.book?.act?.[r.id] || {}).length > 0 : Object.keys(S.book?.q || {}).some(k => r.kind === 'fam' ? k.startsWith(r.id + 'q') : (r.questions || []).some(q => q.id === k));
+/* After a round: how long are we busy, how long to go, and a way to stop here in style. */
+function paceBar(r) {
+  const rs = roundsRaw(), i = rs.findIndex(x => x.id === r.id), rest = rs.slice(i + 1).filter(x => x.kind !== 'tie' && !isPlayed(x)), tie = rs.find(x => x.kind === 'tie');
+  if (r.kind === 'tie' || i < 0) return '';
+  const t0 = Math.min(...Object.values(S.book?.qat || {})), on = isFinite(t0) ? (nowT() - t0) / 60000 : 0;
+  const jk = teamIds().filter(id => !Object.values(S.book?.jokers || {}).some(a => a.includes(id)));
+  const spare = rs.some(x => x.joker) && jk.length ? ` ${esc(listNames(jk.map(tName)))} ${jk.length > 1 ? 'hebben' : 'heeft'} de joker nog; die vervalt dan.` : '';
+  return `<div class="pace"><div><b>${on >= 3 ? `Al ${fmtDur(on, 5)} bezig. ` : ''}${rest.length ? `Nog ± ${fmtDur(rest.reduce((n, x) => n + roundMinutes(x, !!S.book?.short), 10), 5)}` : 'Alle rondes zijn gespeeld'}</b>${rest.length ? ` <span class="muted">voor ${rest.length === 1 ? 'nog één ronde' : `nog ${rest.length} rondes`} en de finale.</span>` : ''}</div>
+    ${rest.length ? `<button class="btn ghost small" data-act="${tie ? 'start' : 'finish'}"${tie ? ` data-v="${esc(tie.id)}"` : ''}>Naar de finale</button><p class="note">Genoeg gespeeld? Sla de andere rondes over.${spare}</p>` : ''}</div>`;
+}
 function shortBar() {
   const on = !!S.book?.short;
   return `<div class="shortbar" style="margin-top:14px"><div class="seg"><button data-act="short" data-v="0" aria-pressed="${!on}">Alles spelen</button><button data-act="short" data-v="1" aria-pressed="${on}">Kort spelen</button></div><span class="muted" style="font-size:14px">${on ? `Reservevragen worden overgeslagen: ${countQs(true)} vragen in plaats van ${countQs(false)}. Speelduur ± ${fmtDur(playMinutes(true))} in plaats van ± ${fmtDur(playMinutes(false))}.` : `${countQs(false)} vragen, ± ${fmtDur(playMinutes(false))}. ‘Kort spelen’ maakt er ${countQs(true)} van, ± ${fmtDur(playMinutes(true))}.`}</span></div>`;
 }
-function reopen() { const s = st(); if (s.qid) putState(Object.assign({}, s, {open: true, phase: 'question', reveal: false, timer: newTimer(timerPref)})); }
+function reopen() { const s = st(); if (s.qid) putState(Object.assign({}, s, {open: true, phase: 'question', reveal: false, auto: false, timer: newTimer(timerPref)})); }
 function addTime(secs) {
   const s = st(), t = s.timer;
   putState(Object.assign({}, s, {timer: t && nowT() < t.end ? {end: t.end + secs * 1000, secs: t.secs + secs} : newTimer(secs)}));
@@ -548,7 +596,7 @@ function toggleJoker(rid, tid) {
 }
 async function addPaperTeam() {
   const name = (drafts.pname || '').trim().slice(0, 30);
-  if (!name) { S.paperMsg = 'Geef het team eerst een naam.'; sched(); return; }
+  if (!name || nameTaken(name)) { S.paperMsg = name ? `Er is al een team ‘${name}’. Kies een andere naam.` : 'Geef het team eerst een naam.'; sched(); return; }
   const id = 'papier-' + Math.random().toString(36).slice(2, 10);
   const used = new Set(Object.values(S.teams).map(t => t.emoji));
   const t = {name, emoji: EMOJIS.find(e => !used.has(e)) || '📝', joinedAt: Date.now(), joker: null, paper: true};
@@ -577,12 +625,13 @@ async function removeTeam(tid) {
   const b = bookNow(); putBook(b);
 }
 async function resetAll(alsoTeams) {
+  const short = !!S.book?.short; /* a choice, not a result */
   const ids = new Set([...Object.keys(S.answers), ...Object.keys(S.teams)]);
   for (const id of ids) { const fam = !alsoTeams && S.answers[id]?.fam; await write('answers/' + id, ref => fam ? ref.set({fam}) : ref.delete()); }
   if (alsoTeams) for (const id of Object.keys(S.teams)) await write('teams/' + id, ref => ref.delete());
   else for (const id of Object.keys(S.teams)) if (S.teams[id].joker) await write('teams/' + id, ref => ref.update({joker: null}));
   clearTimeout(bookT); bookT = null; S.book = null; bookBase = null; boardSent = '';
-  await write('game/book', ref => ref.set({q: {}, act: {}, jokers: {}, jsnap: {}, board: [], at: Date.now(), ep: Date.now()}));
+  await write('game/book', ref => ref.set({q: {}, act: {}, jokers: {}, jsnap: {}, board: [], short, at: Date.now(), ep: Date.now()}));
   await toLobby();
 }
 
@@ -598,8 +647,12 @@ function teamAnswer(qid, v) {
 async function joinTeam() {
   const name = (drafts.name || '').trim().slice(0, 30);
   if (!name) { S.joinMsg = 'Geef je team eerst een naam.'; sched(); return; }
-  const t = {name, emoji: drafts.emoji || S.teams[me]?.emoji || freeEmoji(), joinedAt: S.teams[me]?.joinedAt || Date.now(), joker: S.teams[me]?.joker ?? null};
+  if (nameTaken(name, me)) { S.joinMsg = `Er is al een team ‘${name}’. Kies een andere naam.${S.teams[me] ? '' : ' Is dat jullie team op een andere gsm? Gebruik dan de overnamecode hieronder.'}`; sched(); return; }
+  let em = drafts.emoji || S.teams[me]?.emoji;
+  if (!em || (emojiTaken(em, me) && !emojiTaken(freeEmoji(), me))) em = freeEmoji();
+  const t = {name, emoji: em, joinedAt: S.teams[me]?.joinedAt || Date.now(), joker: S.teams[me]?.joker ?? null};
   S.teams = Object.assign({}, S.teams, {[me]: t}); teamEdit = false; S.joinMsg = null; sched();
+  try { localStorage.setItem('kq-team-last', name); } catch (e) {}
   try {
     await write('teams/' + me, ref => ref.set(t));
     if (!S.myExists) await write('answers/' + me, ref => ref.set(Object.assign({joined: Date.now()}, S.my)));
@@ -675,7 +728,7 @@ function render() {
   paint(html, key);
 }
 const render0 = render;
-render = function () { render0(); try { fxAfter(); } catch (e) {} try { famKeep(); boardKeep(); } catch (e) {} try { flyReacts(); } catch (e) {} };
+render = function () { render0(); try { fxAfter(); } catch (e) {} try { famKeep(); boardKeep(); } catch (e) {} try { flyReacts(); preload(); fitPhone(); } catch (e) {} };
 function famKeep() {
   if (!owner || mode !== 'jury' || !S.quiz || !S.loaded.book || !S.loaded.state || busy) return;
   const fr = famRaw(); if (!fr) return;
@@ -689,6 +742,12 @@ function famKeep() {
     }
   }
 }
+/* Is the phone of this team still there? */
+const phoneState = id => isPaper(id) ? 'ok' : window.kqPhone?.(id) || '?';
+const offTag = id => { const p = phoneState(id); return p === 'weg' ? '<span class="tag off">⚠ gsm niet verbonden</span>' : p === 'slaapt' ? '<span class="tag">scherm uit</span>' : ''; };
+window.kqTell = () => mode === 'tv' ? 'tv' + (!snd.on ? 0 : snd.ctx?.state === 'running' ? 2 : 1) : mode === 'jury' ? 'j' : document.hidden ? '0' : '1';
+document.addEventListener('visibilitychange', () => window.kqPing?.());
+addEventListener('pagehide', () => window.kqPing?.());
 function msgView(t, sub) { return `<div class="wrap"><div class="card"><h2>${esc(t)}</h2><p class="muted" style="margin-top:8px">${esc(sub)}</p></div></div>`; }
 function errLine() {
   const nl = window.kqNetLine?.(); if (nl) return nl;
@@ -726,7 +785,7 @@ function boardTag(rows, i) {
 const snd = {
   on: false, ctx: null,
   init() { try { this.ctx = this.ctx || new (window.AudioContext || window.webkitAudioContext)(); if (this.ctx.state === 'suspended') this.ctx.resume(); } catch (e) { this.ctx = null; } },
-  toggle() { this.on = !this.on; try { localStorage.setItem('kq-snd', this.on ? '1' : '0'); } catch (e) {} if (this.on) { this.init(); this.ding(); } },
+  toggle() { if (this.on && this.ctx?.state !== 'running') { this.init(); setTimeout(() => { sched(); window.kqPing?.(); }, 300); return; } this.on = !this.on; setTimeout(() => window.kqPing?.(), 300); try { localStorage.setItem('kq-snd', this.on ? '1' : '0'); } catch (e) {} if (this.on) { this.init(); this.ding(); } },
   tone(f, t0, dur, type = 'sine', vol = 0.2, f2) {
     const c = this.ctx; if (!c || !this.on || c.state !== 'running') return;
     try {
@@ -746,8 +805,8 @@ const snd = {
   drum() { for (let i = 0; i < 12; i++) this.tone(120 + (i % 2) * 8, i * 0.055, 0.05, 'triangle', 0.12); this.tone(70, 0.7, 0.35, 'sine', 0.3); },
   fanfare() { [523, 659, 784, 1047].forEach((f, i) => this.tone(f, i * 0.15, i === 3 ? 1.1 : 0.22, 'triangle', 0.2)); },
 };
-try { snd.on = localStorage.getItem('kq-snd') === '1'; } catch (e) {}
-document.addEventListener('pointerdown', () => { if (snd.on) snd.init(); });
+try { snd.on = localStorage.getItem('kq-snd') !== '0'; } catch (e) {}
+document.addEventListener('pointerdown', e => { if (owner && snd.on && !e.target.closest?.('[data-act=snd]')) { snd.init(); if (mode === 'tv') setTimeout(() => { sched(); window.kqPing?.(); }, 300); } });
 let fxPrev = null, tickL = null, boardWas = null;
 const calm = () => matchMedia('(prefers-reduced-motion:reduce)').matches;
 function boardMoves() {
@@ -884,7 +943,7 @@ function teamView() {
   if (S.readOnly) return [msgView('Je kan nog niet meespelen', 'Herlaad de pagina of open de link opnieuw.'), 'ro'];
   if (!S.loaded.teams && !Object.keys(S.teams).length) return [modeBar('team-test') + msgView('Even geduld…', 'De quiz wordt geladen.') + errLine(), 'load'];
   if (!t || teamEdit) return [modeBar('team-test') + joinView(t) + errLine(), 'join'];
-  const band = `<div class="tband"><span class="tl"><span class="te">${esc(t.emoji || '🎄')}</span><span>${esc(t.name)}</span></span>${pub.n ? `<span class="pill">${pub.kind === 'tie' ? 'Finale' : `Ronde ${esc(pub.n)}${pub.num ? ` · vraag ${esc(pub.num)}/${esc(pub.total)}` : ''}`}</span>` : ''}</div>`;
+  const band = `<div class="tband"><span class="tl"><span class="te">${esc(t.emoji || '🎄')}</span><span>${esc(tName(me))}</span></span>${pub.n ? `<span class="pill">${pub.kind === 'tie' ? 'Finale' : `Ronde ${esc(pub.n)}${pub.num ? ` · vraag ${esc(pub.num)}/${esc(pub.total)}` : ''}`}</span>` : ''}</div>`;
   let body = '', key = s.phase + '|' + (s.rq ?? '') + '|' + (s.qid || '') + '|' + !!s.open + '|' + timeUp(s);
   if (s.board) body += boardHTML(s.phase === 'end' ? 'Eindstand' : 'Tussenstand');
   if (s.phase === 'lobby' || !S.state) body += teamLobby(t) + famCard(famOpen || true);
@@ -898,6 +957,7 @@ function teamView() {
   return [modeBar('team-test') + band + `<div class="wrap">${errLine()}${body}</div>`, key + '|' + !!s.board + '|' + !!s.awards];
 }
 function joinView(t) {
+  if (drafts.name == null && !t && !owner) try { drafts.name = localStorage.getItem('kq-team-last') || ''; } catch (e) {}
   const name = drafts.name ?? t?.name ?? '';
   const em = drafts.emoji ?? t?.emoji ?? freeEmoji();
   return `<div class="wrap">${t ? '' : '<h1 class="title"><span>De Grote Familie</span> <span>Kerstquiz</span></h1>'}<div class="card"><h2>${t ? 'Teamnaam wijzigen' : 'Doe mee!'}</h2>
@@ -906,7 +966,7 @@ function joinView(t) {
     <label for="tname" style="font-weight:800">Teamnaam</label>
     <input id="tname" maxlength="30" autocomplete="off" value="${esc(name)}" placeholder="Bijvoorbeeld De Rendieren">
     <span style="font-weight:800;margin-top:6px">Icoon</span>
-    <div class="emojis">${EMOJIS.map(e => `<button type="button" data-act="emoji" data-v="${e}" aria-pressed="${e === em}" aria-label="Icoon ${e}">${e}</button>`).join('')}</div>
+    <div class="emojis">${EMOJIS.map(e => `<button type="button" data-act="emoji" data-v="${e}" aria-pressed="${e === em}" aria-label="Icoon ${e}"${emojiTaken(e, me) && EMOJIS.some(x => !emojiTaken(x, me)) ? ' disabled' : ''}>${e}</button>`).join('')}</div>
     <button class="btn wide" type="submit" style="margin-top:10px">${t ? 'Opslaan' : 'Meedoen'}</button>
     ${S.joinMsg ? `<p class="bad" style="font-weight:700">${esc(S.joinMsg)}</p>` : ''}
   </form></div>${!t && !owner && window.kqTakeover && teamIds().length ? `<div class="card" data-k="take"><h3>Andere gsm voor jullie team?</h3><p class="muted" style="margin-top:6px">Is jullie vorige gsm uitgevallen? Vraag de quizmaster om de overnamecode. Jullie punten en antwoorden blijven behouden.</p>
@@ -1117,12 +1177,26 @@ function answersBlock(r, q) {
     if (paper && r.kind === 'tf') pin = `<div class="pans"><button data-act="pans" data-t="${esc(id)}" data-q="${esc(q.id)}" data-v="true" aria-pressed="${cur === true}">Waar</button><button data-act="pans" data-t="${esc(id)}" data-q="${esc(q.id)}" data-v="false" aria-pressed="${cur === false}">Niet waar</button></div>`;
     if (paper && r.kind === 'tie') pin = `<div class="pans"><input class="pnum" id="pt-${esc(id)}" data-paper="${esc(id)}" data-q="${esc(q.id)}" inputmode="decimal" value="${esc(cur ?? '')}" aria-label="Getal van ${esc(tName(id))}" placeholder="Getal"></div>`;
     if (paper && r.kind === 'open') pin = '<div class="v">Op papier: tik op de beoordeling.</div>';
-    return `<div class="arow"><div>${tLabel(id)}${paper ? '<span class="tag">papier</span>' : ''}<div class="v">${e ? esc(fmtV(r.kind, q.opts, e.v) || 'Geen antwoord, wel punt gegeven') : '<span class="empty">nog niets</span>'}</div>${pin}${lateHTML(r, q, id)}</div>${r.kind === 'tie' ? (e && e.v != null ? `<span class="pill">${isFinite(Number(e.v)) ? gap(e.v, q.num) + ' ernaast' : '?'}</span>` : '') : markBtn(q.id, id, e, r.kind, q.opts)}</div>`;
+    return `<div class="arow"><div>${tLabel(id)}${paper ? '<span class="tag">papier</span>' : offTag(id)}<div class="v">${e ? esc(fmtV(r.kind, q.opts, e.v) || 'Geen antwoord, wel punt gegeven') : '<span class="empty">nog niets</span>'}</div>${pin}${lateHTML(r, q, id)}</div>${r.kind === 'tie' ? (e && e.v != null ? `<span class="pill">${isFinite(Number(e.v)) ? gap(e.v, q.num) + ' ernaast' : '?'}</span>` : '') : markBtn(q.id, id, e, r.kind, q.opts)}</div>`;
   }).join('')}</div>`;
 }
 function timerCtrl(s) {
   return `<div class="row" style="margin-top:14px"><span class="muted" style="font-weight:800">Timer per vraag:</span><div class="seg">${TIMERS.map(t => `<button data-act="tpref" data-v="${t}" aria-pressed="${timerPref === t}">${t ? t + ' s' : 'Uit'}</button>`).join('')}</div>
-    ${s.open ? `<button class="btn ghost small" data-act="tadd" data-v="15">+15 s</button>${s.timer ? '<button class="btn ghost small" data-act="tstop">Timer stoppen</button>' : ''}` : ''}</div>`;
+    ${s.open ? `<button class="btn ghost small" data-act="tadd" data-v="15">+15 s</button>${s.timer ? '<button class="btn ghost small" data-act="tstop">Timer stoppen</button>' : ''}` : ''}</div>
+    <label class="check"><input type="checkbox" data-pref="auto"${autoPref ? ' checked' : ''}> Sluit vanzelf zodra elk team gekozen heeft</label>`;
+}
+/* Before the start: everything the quizmaster has to know at a glance. */
+function startCheck(ids) {
+  const [on, all] = window.kqServers?.() || [0, 0], tvs = window.kqTvs?.() || [], off = ids.filter(id => phoneState(id) === 'weg'), snds = tvs.map(t => Number(t[2]));
+  const row = (ok, t, d) => `<li class="${ok === true ? 'y' : ok === false ? 'n' : 'm'}"><span aria-hidden="true">${ok === true ? '✓' : ok === false ? '!' : '–'}</span><div><b>${t}</b>${d ? `<br><span class="muted">${d}</span>` : ''}</div></li>`;
+  return `<div class="card check-card" data-k="check"><h2>Alles klaar?</h2><ul class="checks">
+    ${row(on > 0, on ? `Verbonden met ${on} van ${all} servers` : 'Geen verbinding met de servers', on > 1 ? '' : on ? 'Eén server volstaat, maar er is geen reserve als die uitvalt.' : 'Controleer de wifi van dit toestel.')}
+    ${row(ids.length ? !off.length : null, ids.length ? `${ids.length} ${ids.length === 1 ? 'team' : 'teams'} aangemeld` : 'Nog geen teams', off.length ? `Gsm niet verbonden: ${esc(listNames(off.map(tName)))}. Laat dat team de pagina opnieuw openen.` : ids.length ? '' : 'Laat ze de QR-code op het tv-scherm scannen.')}
+    ${row(tvs.length ? true : null, tvs.length ? 'Tv-scherm staat open' : 'Tv-scherm nog niet geopend', tvs.length ? '' : 'Open het in een tweede venster of op een ander toestel. Wissel je op dit toestel zelf naar Tv-scherm, dan mag je dit negeren.')}
+    ${tvs.length ? row(snds.includes(2) ? true : false, snds.includes(2) ? 'Geluid op tv staat aan' : snds.includes(1) ? 'Geluid op tv wacht op een klik' : 'Geluid op tv staat uit', snds.includes(2) ? '' : snds.includes(1) ? 'Klik één keer op het tv-scherm.' : 'Klik op ‘Geluid uit’ onderaan het tv-scherm.') : ''}
+    ${navigator.wakeLock ? '' : row(false, 'Dit scherm kan in slaap vallen', 'Zet de automatische vergrendeling uit voor je begint.')}
+    ${row(true, `Speelduur ± ${fmtDur(playMinutes(!!S.book?.short))}`, 'Je kan na elke ronde stoppen met ‘Naar de finale’.')}
+    </ul>${shortBar()}</div>`;
 }
 function juryNow() {
   const s = st(), r = roundById(s.round);
@@ -1131,7 +1205,7 @@ function juryNow() {
   if (!S.state || s.phase === 'lobby') {
     return `<div class="card"><p class="eyebrow">Klaar om te beginnen</p><h2 style="margin-top:6px">${ids.length} ${ids.length === 1 ? 'team is' : 'teams zijn'} aangemeld</h2>
       <div class="row" style="margin-top:12px">${ids.map(id => `<span class="pill">${esc(S.teams[id].emoji || '🎄')} ${esc(tName(id))}</span>`).join('') || '<span class="empty">Nog geen teams. Kijk bij Teams hoe je ze uitnodigt.</span>'}</div>
-      <div class="ctrl">${roundBtn(rounds()[0])}${boardToggle()}</div>${shortBar()}${famJuryInfo()}${navigator.wakeLock ? '' : '<p class="note">Dit toestel kan zijn scherm niet zelf wakker houden. Zet de automatische vergrendeling uit voor je begint.</p>'}</div>${window.kqInvite?.() || ''}`;
+      <div class="ctrl">${roundBtn(rounds()[0])}${boardToggle()}</div>${famJuryInfo()}</div>${startCheck(ids)}${window.kqInvite?.() || ''}`;
   }
   if (!r) return `<div class="card"><p>Onbekende ronde.</p><div class="ctrl"><button class="btn" data-act="lobby">Terug naar het begin</button></div></div>`;
   const head = `<p class="eyebrow">Ronde ${esc(r.n)} · ${esc(r.format)}</p><h2 style="margin-top:6px">${esc(r.emoji)} ${esc(r.title)}</h2>`;
@@ -1157,7 +1231,7 @@ function juryNow() {
         <div class="row" style="margin-top:12px">${s.stage ? `<button class="btn gold small" data-act="tstart" data-v="60">Start 60 s</button>${s.timer ? '<button class="btn ghost small" data-act="tstop">Timer stoppen</button>' : ''}${timerHTML(s.timer)}` : '<span class="muted">Kies eerst wat er op tv komt.</span>'}</div></div>` : ''}
       <p class="muted" style="margin-top:14px">Vul per team de punten in. Ze tellen meteen mee.</p>
       ${r.items.map(it => `<div style="margin-top:14px"><h3>${esc(it.label)}</h3>${ids.map(id => `<div class="steprow">${tLabel(id)}<div class="steps">${Array.from({length: it.max + 1}, (_, n) => `<button data-act="act" data-r="${r.id}" data-i="${it.id}" data-t="${esc(id)}" data-v="${n}" aria-pressed="${Number(act[it.id]?.[id] || 0) === n}">${n}</button>`).join('')}</div></div>`).join('') || '<p class="empty">Nog geen teams.</p>'}</div>`).join('')}
-      <div class="ctrl">${roundBtn(nr)}${boardToggle()}</div></div>`;
+      <div class="ctrl">${roundBtn(nr)}${boardToggle()}</div>${isPlayed(r) ? paceBar(r) : ''}</div>`;
   }
   if (s.phase === 'question') {
     const q = r.questions.find(x => x.id === s.qid); if (!q) return '';
@@ -1193,7 +1267,7 @@ function juryNow() {
       : (r.kind === 'tie' ? '<button class="btn" data-act="finish">Eindstand tonen</button>' : roundBtn(nr));
     return `<div class="card">${head}<p class="big" style="margin-top:8px">${s.phase === 'review' ? (doubts ? `<span class="doubt">${doubts} twijfelgeval${doubts > 1 ? 'len' : ''}</span>: tik op juist of fout. Wat je niet beslist, telt niet.` : lates ? '' : 'Alles is nagekeken.') + (lates ? ` <span class="doubt">${lates} te laat ${lates > 1 ? 'binnengekomen antwoorden' : 'binnengekomen antwoord'}</span>: jij beslist of het telt.` : '') : s.rq != null ? `Op tv: oplossing ${s.rq + 1} van ${r.questions.length}, <b>${esc(r.questions[s.rq]?.show)}</b>` : 'De teams zien nu hun antwoorden en punten.'}</p>
       ${ptsRow}
-      <div class="ctrl">${primary}${boardToggle()}<button class="btn ghost" data-act="showall">${showAllRev ? 'Alleen twijfels' : 'Alle antwoorden'}</button></div>
+      <div class="ctrl">${primary}${boardToggle()}<button class="btn ghost" data-act="showall">${showAllRev ? 'Alleen twijfels' : 'Alle antwoorden'}</button></div>${s.phase === 'results' && s.rq == null ? paceBar(r) : ''}
       <div class="stack" style="margin-top:14px">${list || '<p class="empty">Geen twijfelgevallen. Tik op ‘Alle antwoorden’ om alles na te kijken.</p>'}</div></div>`;
   }
   if (s.phase === 'end') {
@@ -1220,7 +1294,7 @@ function juryRounds() {
   const s = st();
   return `<div class="card" style="margin-bottom:14px"><h3>Speelduur</h3>${shortBar()}</div><div class="rlist">${rounds().map(r => {
     const cur = s.round === r.id;
-    return `<div class="rcard${cur ? ' cur' : ''}"><div class="qhead"><div><p class="eyebrow">${r.kind === 'tie' ? 'Finale' : `Ronde ${r.n} · ${esc(r.format)}`}</p><h3 style="margin-top:4px">${esc(r.emoji)} ${esc(r.title)}</h3><p class="muted" style="font-size:14px">${roundStatus(r)}</p></div>
+    return `<div class="rcard${cur ? ' cur' : ''}"><div class="qhead"><div><p class="eyebrow">${r.kind === 'tie' ? 'Finale' : `Ronde ${r.n} · ${esc(r.format)}`}</p><h3 style="margin-top:4px">${esc(r.emoji)} ${esc(r.title)}</h3><p class="muted" style="font-size:14px">${roundStatus(r)}${r.kind === 'tie' ? '' : `, ± ${fmtDur(roundMinutes(roundsRaw().find(x => x.id === r.id) || r, !!S.book?.short), 5)}`}</p></div>
       <button class="btn small${cur ? ' ghost' : ''}" data-act="start" data-v="${r.id}">${cur ? 'Opnieuw starten' : 'Start'}</button></div>
       ${cur && r.questions ? `<div class="qlist">${r.questions.map((q, i) => `<button class="qitem${s.qid === q.id ? ' cur' : ''}" data-act="open" data-v="${q.id}"><span class="n">${i + 1}</span><span>${esc(q.e || q.q)}</span><span class="muted" style="font-size:13px">${S.book?.q?.[q.id] ? 'gespeeld' : 'open'}</span></button>`).join('')}</div>` : ''}</div>`;
   }).join('')}</div>`;
@@ -1231,7 +1305,7 @@ function juryTeams() {
     <div class="card"><h2>Team zonder gsm</h2><p class="muted" style="margin-top:8px">Voor wie geen gsm heeft. Dat team schrijft zijn antwoorden op papier of zegt ze; jij duidt ze aan in het jurypaneel.</p>
       <form class="row" data-form="paper" style="margin-top:12px"><input id="pname" maxlength="30" autocomplete="off" placeholder="Bijvoorbeeld Oma en opa" value="${esc(drafts.pname || '')}" style="flex:1;min-width:180px" aria-label="Naam van het team zonder gsm"><button class="btn small" type="submit">Toevoegen</button></form>
       ${S.paperMsg ? `<p class="bad" style="font-weight:700;margin-top:8px">${esc(S.paperMsg)}</p>` : ''}</div>
-    <div class="card"><h2>${ids.length} ${ids.length === 1 ? 'team' : 'teams'}</h2><div class="alist">${ids.map(id => `<div class="arow"><div>${tLabel(id)}${isPaper(id) ? '<span class="tag">papier</span>' : ''}<div class="v">${id === me ? 'jouw testteam · ' : ''}${S.teams[id].joker ? 'joker: ronde ' + esc(roundById(S.teams[id].joker)?.n ?? '?') : 'joker nog niet gebruikt'}${!isPaper(id) && famRaw() ? ` · familievragen ${(famRaw().prompts || []).filter(p => cleanFam(S.answers[id]?.fam?.[p.id])).length}/${famRaw().prompts.length}` : ''}${!isPaper(id) && window.kqTeamCode ? ` · overnamecode <b class="tcode">${esc(window.kqTeamCode(id))}</b>` : ''}</div></div><button class="btn ghost small" data-act="ask-remove" data-v="${esc(id)}">Verwijderen</button></div>`).join('') || '<p class="empty">Nog geen teams aangemeld.</p>'}</div></div>
+    <div class="card"><h2>${ids.length} ${ids.length === 1 ? 'team' : 'teams'}</h2><div class="alist">${ids.map(id => `<div class="arow"><div>${tLabel(id)}${isPaper(id) ? '<span class="tag">papier</span>' : offTag(id) || (phoneState(id) === 'ok' ? '<span class="tag on">verbonden</span>' : '')}<div class="v">${id === me ? 'jouw testteam · ' : ''}${S.teams[id].joker ? 'joker: ronde ' + esc(roundById(S.teams[id].joker)?.n ?? '?') : 'joker nog niet gebruikt'}${!isPaper(id) && famRaw() ? ` · familievragen ${(famRaw().prompts || []).filter(p => cleanFam(S.answers[id]?.fam?.[p.id])).length}/${famRaw().prompts.length}` : ''}${!isPaper(id) && window.kqTeamCode ? ` · overnamecode <b class="tcode">${esc(window.kqTeamCode(id))}</b>` : ''}</div></div><button class="btn ghost small" data-act="ask-remove" data-v="${esc(id)}">Verwijderen</button></div>`).join('') || '<p class="empty">Nog geen teams aangemeld.</p>'}</div></div>
     <div class="card"><h2>Opnieuw beginnen</h2><p class="muted" style="margin-top:8px">Na een proefronde kan je alle antwoorden en punten wissen. De vragen blijven staan.</p>
       <div class="ctrl"><button class="btn ghost" data-act="ask-reset" data-v="0">Antwoorden en punten wissen</button><button class="btn ghost" data-act="ask-reset" data-v="1">Ook alle teams verwijderen</button></div></div>`;
 }
@@ -1250,7 +1324,7 @@ const actPoints = (pub, id) => (pub.items || []).reduce((n, it) => n + Number(S.
 const ptsWord = n => `${n} ${n === 1 ? 'punt' : 'punten'}`;
 function tvView() {
   const s = st(), pub = s.pub || {}, ids = teamIds();
-  const ctrl = owner ? `<div class="tvctrl"><button data-act="snd" aria-pressed="${snd.on}">${snd.on ? '🔊 Geluid aan' : '🔈 Geluid uit'}</button><button data-act="mode" data-v="jury">Jury</button></div>` : '';
+  const ctrl = owner ? `<div class="tvctrl"><button data-act="snd" aria-pressed="${snd.on}">${!snd.on ? '🔈 Geluid uit' : snd.ctx?.state === 'running' ? '🔊 Geluid aan' : '🔈 Klik voor geluid'}</button><button data-act="mode" data-v="jury">Jury</button></div>` : '';
   let cls = '', inner = '';
   if (s.board && s.phase !== 'end') { cls = 'v-board'; inner = tvTop('Tussenstand') + tvBoard(boardRows()); }
   else if (!S.state || s.phase === 'lobby') { cls = 'v-lobby'; inner = tvLobby(ids); }
@@ -1287,8 +1361,21 @@ function fitTv(force) {
   if (innerWidth <= 800) return;
   while (k > 0.6 && boxes.some(over)) root.style.setProperty('--k', k = Math.round((k - 0.04) * 100) / 100);
 }
-addEventListener('resize', () => fitTv(true));
-document.fonts?.ready.then(() => fitTv(true));
+/* On a phone every answer should be in view without scrolling: tighter spacing first, then two columns, then smaller type. */
+let phoneSig = '';
+function fitPhone(force) {
+  const root = document.documentElement, box = mode === 'team' && app.querySelector('.opts');
+  if (!box) { if (phoneSig) { phoneSig = ''; delete root.dataset.fit; } return; }
+  const sig = st().qid + '|' + (app.querySelector('.err') ? 1 : 0);
+  if (!force && sig === phoneSig) return;
+  phoneSig = sig; delete root.dataset.fit;
+  const low = () => Math.max(...[...box.children].map(x => x.getBoundingClientRect().bottom)) + scrollY - innerHeight + 6;
+  let best = '', least = low();
+  for (const f of ['1', '1 2', '1 2 3']) { if (least <= 0) break; root.dataset.fit = f; const l = low(); if (l < least) { least = l; best = f; } }
+  if (best) root.dataset.fit = best; else delete root.dataset.fit;
+}
+addEventListener('resize', () => { fitTv(true); fitPhone(true); });
+document.fonts?.ready.then(() => { fitTv(true); fitPhone(true); });
 let mouseT = null;
 document.addEventListener('pointermove', () => { document.body.classList.add('mouse'); clearTimeout(mouseT); mouseT = setTimeout(() => document.body.classList.remove('mouse'), 3000); });
 function tvLobby(ids) {
@@ -1438,6 +1525,10 @@ app.addEventListener('input', e => {
 
 app.addEventListener('change', e => {
   const el = e.target;
+  if (el.dataset.pref === 'auto') {
+    autoPref = el.checked; try { localStorage.setItem('kq-auto', autoPref ? '1' : '0'); } catch (x) {}
+    if (owner && !busy && st().open) putState(Object.assign({}, st(), {auto: autoPref}));
+  }
   if (el.dataset.paper && owner) {
     const n = parseNum(el.value);
     if (el.value.trim() !== '' && isFinite(n)) paperAnswer(el.dataset.paper, el.dataset.q, n);

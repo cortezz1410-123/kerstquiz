@@ -7,7 +7,7 @@ const test = (name, brokers, fn) => it(name, {timeout: 90000}, async () => {
 });
 const mc = (p, v) => p.click(`[data-act=mc][data-v="${v}"]`);
 
-describe('quiz in de browser', {concurrency: 4}, () => {
+describe('quiz in de browser', {concurrency: 8}, () => {
   test('volledige oefenquiz met twee teams en tv', [{}, {}], async w => {
     const h = await w.jury(), a = await w.team(h.code, 'A'), b = await w.team(h.code, 'B');
     await a.p.waitForSelector('#fam-f1'); await b.p.waitForSelector('#fam-f1');
@@ -38,7 +38,7 @@ describe('quiz in de browser', {concurrency: 4}, () => {
   });
 
   test('gsm zegt pas "Opgeslagen" als een server het bevestigt', [{}], async w => {
-    const h = await w.jury(), t = await w.team(h.code, 'R'); await sleep(400); await start(h.p, 'd1');
+    const h = await w.jury(), t = await w.team(h.code, 'R'); await sleep(400); await start(h.p, 'd1'); await h.p.click('.check'); await sleep(300);
     await mc(t.p, 0); await t.p.waitForSelector('text=✓ Opgeslagen: A');
     await mute(t.p); await mc(t.p, 1); await sleep(300);
     assert.match(await t.p.textContent('.status'), /Versturen/);
@@ -168,6 +168,67 @@ describe('quiz in de browser', {concurrency: 4}, () => {
     await fits('lobby'); await start(h.p, 'd1'); await sleep(1800); await fits('vraag');
     await Promise.all(t.map(x => mc(x.p, 1))); for (let i = 0; i < 3; i++) { await sleep(200); await act(h.p, 'next'); } await sleep(3400);
     await act(h.p, 'reveal1'); await sleep(3300); await fits('oplossing'); await act(h.p, 'board', '1'); await sleep(2500); await fits('tussenstand');
+  });
+  test('vraag sluit vanzelf zodra elk team gekozen heeft, en de volgende komt meteen', [{}], async w => {
+    const h = await w.jury(), a = await w.team(h.code, 'A'), b = await w.team(h.code, 'B'); await sleep(400); await start(h.p, 'd1');
+    await a.p.waitForSelector('.opts'); await mc(a.p, 1); await sleep(4500);
+    assert.match(await text(h.p), /Teams kunnen antwoorden/, 'wacht op team B');
+    await mc(b.p, 0); await sleep(1500); await mc(b.p, 1); await sleep(2000); assert.match(await text(h.p), /Teams kunnen antwoorden/, 'wie van gedacht verandert, krijgt weer tijd');
+    await h.p.waitForSelector('[data-act=reopen]', {timeout: 5000}); const t0 = Date.now(); await act(h.p, 'next'); await a.p.waitForSelector('text=kerstmenu'); assert.ok(Date.now() - t0 < 900, 'geen pauze');
+    assert.equal(await totals(h.p), '1,1');
+    await act(h.p, 'prev'); await a.p.waitForSelector('text=rendieren'); await sleep(5000); assert.match(await text(h.p), /Teams kunnen antwoorden/, 'een vraag die opnieuw opent, blijft open');
+    await start(h.p, 'd3'); await sleep(3500); await a.p.waitForSelector('[data-qid]'); await a.p.fill('[data-qid]', 'rudolf'); await b.p.fill('[data-qid]', 'rudolf'); await sleep(5500);
+    assert.match(await text(h.p), /Teams kunnen antwoorden/, 'getypte antwoorden wachten op de jury');
+  });
+  test('zelf sluiten staat uit: vraag blijft open', [{}], async w => {
+    const h = await w.jury(), a = await w.team(h.code, 'A'); await sleep(300); await start(h.p, 'd1'); await h.p.click('.check'); await mc(a.p, 1); await sleep(5000);
+    assert.match(await text(h.p), /Teams kunnen antwoorden/); await h.p.reload(); await h.p.waitForSelector('.check'); assert.equal(await h.p.isChecked('.check input'), false);
+  });
+  test('speelduur, naar de finale, en kort spelen blijft na wissen', [{}], async w => {
+    const h = await w.jury(), a = await w.team(h.code, 'A'); await sleep(300); assert.match(await text(h.p), /Speelduur ± \d+ ?(min|u)/);
+    await act(h.p, 'short', '1'); await sleep(300); await act(h.p, 'tab', 'teams'); await act(h.p, 'ask-reset', '0'); await act(h.p, 'modal-yes'); await sleep(900); await act(h.p, 'tab', 'nu');
+    assert.equal(await h.p.getAttribute('[data-act=short][data-v="1"]', 'aria-pressed'), 'true');
+    await start(h.p, 'd1'); await a.p.waitForSelector('.opts'); await mc(a.p, 1); await h.p.waitForSelector('[data-act=reopen]'); await act(h.p, 'next'); await a.p.waitForSelector('text=kerstmenu'); await mc(a.p, 2); await h.p.waitForSelector('[data-act=reopen]'); await act(h.p, 'next'); await act(h.p, 'reveal');
+    assert.match(await h.p.textContent('.pace'), /Nog ± \d+ min.*4 rondes en de finale.*A heeft de joker nog/s);
+    await h.p.click('.pace button'); await a.p.waitForSelector('text=Schiftingsvraag'); await h.p.click('.ctrl [data-act=open]'); await a.p.fill('[data-qid]', '90'); await sleep(200); await act(h.p, 'next'); await h.p.click('[data-act=reveal]'); await act(h.p, 'finish'); await act(h.p, 'rv', 'all');
+    await a.p.waitForSelector('text=A wint de kerstquiz!'); await act(h.p, 'awards', '1'); await a.p.waitForSelector('text=De Kerst-awards');
+  });
+  test('startcontrole en jury zien welke gsm wegvalt', [{}, {}], async w => {
+    const h = await w.jury(), a = await w.team(h.code, 'Ada'), b = await w.team(h.code, 'Bo');
+    await h.p.waitForSelector('text=Verbonden met 2 van 2 servers'); assert.match(await text(h.p), /2 teams aangemeld.*Tv-scherm nog niet geopend/s);
+    const tv = await w.open(await w.device(), `?oefen&c=${h.code}#tv`); await h.p.waitForSelector('text=Geluid op tv wacht op een klik'); await tv.click('h1'); await h.p.waitForSelector('text=Geluid op tv staat aan'); await tv.mouse.move(50, 50); await act(tv, 'snd'); await h.p.waitForSelector('text=Geluid op tv staat uit');
+    await a.p.evaluate(() => { Object.defineProperty(document, 'hidden', {get: () => true, configurable: true}); document.dispatchEvent(new Event('visibilitychange')); });
+    await act(h.p, 'tab', 'teams'); await h.p.waitForSelector('text=scherm uit'); await a.p.evaluate(() => { delete document.hidden; document.dispatchEvent(new Event('visibilitychange')); }); await sleep(500); assert.doesNotMatch(await text(h.p), /scherm uit/);
+    await b.c.close(); await h.p.waitForSelector('.tag.off', {timeout: 35000}); assert.equal(await h.p.locator('.tag.off').count(), 1); await act(h.p, 'tab', 'nu'); await h.p.waitForSelector('text=Gsm niet verbonden: Bo.');
+  });
+  test('nieuwe code: open gsm en tv gaan mee, kale link vraagt altijd de code', [{}], async w => {
+    const h = await w.jury(), a = await w.team(h.code, 'Rendieren'), tv = await w.open(await w.device(), `?oefen&c=${h.code}#tv`); await tv.waitForSelector('.kq-bigcode'); await sleep(1500);
+    h.p.on('dialog', d => d.accept()); await act(h.p, 'tab', 'teams'); await h.p.click('.kq-more summary'); await h.p.click('[data-kq=newcode]');
+    await a.p.waitForFunction(c => !location.search.includes(c), h.code); await a.p.waitForSelector('#tname'); assert.equal(await a.p.inputValue('#tname'), 'Rendieren', 'naam staat al klaar');
+    const code = new URL(a.p.url()).searchParams.get('c'); await tv.waitForFunction(c => document.querySelector('.kq-bigcode')?.textContent.replace(/\s/g, '') === c, code);
+    await a.p.click('[data-form=join] button[type=submit]'); await h.p.waitForSelector('text=1 team aangemeld');
+    const p = await w.open(a.c, ''); await p.waitForSelector('#kqcode2'); await p.click('#kqsame'); await p.waitForSelector('text=Je bent erbij'); assert.ok(p.url().includes(code));
+    await sleep(1000); const old = await w.open(h.c, `?oefen&c=${h.code}#jury`); await old.waitForSelector('text=Alles klaar?'); await sleep(1500); assert.match(await old.textContent('.kq-code'), new RegExp(h.code.slice(0, 3)), 'de oude quiz kan nog open');
+  });
+  test('geen twee teams met dezelfde naam', [{}], async w => {
+    const h = await w.jury(); await w.team(h.code, 'Rendieren'); const p = await w.open(await w.device(), '?c=' + h.code); await p.waitForSelector('#tcode');
+    await p.fill('#tname', ' rendieren '); await p.press('#tname', 'Enter'); await p.waitForSelector('text=Er is al een team'); assert.equal(await p.locator('.emojis button:disabled').count(), 1);
+    const c = await w.device(), q = await w.open(c, '?c=' + h.code); await q.waitForSelector('#tname'); await mute(p); await mute(q); await p.fill('#tname', 'Elfjes'); await q.fill('#tname', 'Elfjes'); await p.press('#tname', 'Enter'); await sleep(50); await q.press('#tname', 'Enter'); await unmute(p); await unmute(q);
+    await p.reload(); await q.reload(); await act(h.p, 'tab', 'teams'); await h.p.waitForSelector('text=Elfjes (2)');
+  });
+  test("tv haalt foto's vooraf op, ook na een mislukte poging", [{}], async w => {
+    const d = w.device, img = i => 'img/r1q' + i + '.jpg', asked = {};
+    w.device = async i => { const c = await d(i);
+      await c.route(/js\/net\.js/, async r => r.fulfill({contentType: 'text/javascript', body: require('fs').readFileSync(__dirname + '/../js/net.js', 'utf8').replace(/id: 'd1q(\d)',/g, (m, n) => m + ` img: '${img(n)}',`)}));
+      await c.route(/img\//, async r => { const u = r.request().url().split('/').pop(); asked[u] = (asked[u] || 0) + 1; if (u === 'r1q2.jpg' && asked[u] === 1) return r.abort(); await sleep(900); await r.continue(); }); return c; };
+    const h = await w.jury(), tv = await w.open(h.c, '?oefen#tv'); await w.team(h.code, 'A'); await sleep(8500); assert.deepEqual(asked, {'r1q1.jpg': 1, 'r1q2.jpg': 2, 'r1q3.jpg': 1});
+    await start(h.p, 'd1'); await tv.waitForSelector('.tvpic img'); await sleep(150); assert.ok(await tv.$eval('.tvpic img', e => e.complete && e.naturalWidth > 0));
+  });
+  for (const [bw, bh] of [[320, 568], [360, 640], [390, 664], [740, 360], [667, 375]]) test(`antwoorden passen op een gsm van ${bw} bij ${bh}`, [{}], async w => {
+    const h = await w.jury(), t = await w.team(h.code, 'De Fantastische Feestneuzen XL'); await t.p.setViewportSize({width: bw, height: bh}); await sleep(300);
+    const fits = async what => { await sleep(400); const [b, x] = await t.p.evaluate(() => [Math.max(...[...document.querySelectorAll('.opt')].map(e => e.getBoundingClientRect().bottom)) - innerHeight, document.documentElement.scrollWidth - innerWidth]); assert.ok(b <= 0 && x <= 0, `${what}: ${b} px onder de rand, ${x} px te breed`); };
+    await start(h.p, 'd1'); await t.p.waitForSelector('.opts'); await fits('open'); await mc(t.p, 1); await fits('gekozen'); await act(h.p, 'next'); await t.p.waitForSelector('text=kerstmenu'); await fits('volgende');
+    await start(h.p, 'd2'); await t.p.waitForSelector('[data-act=tf]'); await fits('waar of niet waar');
   });
   test('servertest', [{}], async w => {
     const p = await w.open(await w.device(), '?diag'); await p.waitForSelector('#kqdiag[data-ok="1"]'); await p.reload(); await p.waitForSelector('#kqdiag[data-kept="1"]');

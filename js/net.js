@@ -301,11 +301,35 @@ function createStore(o) {
   }
   window.kqNow = () => Date.now() + offset;
 
+  /* Every device tells now and then that it is there, so the jury sees which phone or tv dropped out.
+     '1' = phone on, '0' = phone locked or in another app, 'tv0'..'tv2' = tv without sound, sound blocked, sound on. */
+  const alive = new Map(), aliveId = o.host ? 'h-' + hex(rand(4)) : o.uid;
+  let aliveSig = '';
+  function ping() {
+    const say = window.kqTell ? window.kqTell() : '1';
+    for (const c of conns) if (c.state === 'up' && c.synced) c.publish(o.prefix + '/sys/alive/' + aliveId, te.encode(say), false);
+  }
+  const fresh = a => Date.now() - a.t < 25000;
+  function aliveCheck() {
+    const sig = JSON.stringify([...alive].map(([id, a]) => [id, a.s, fresh(a)])) + (firstSync && Date.now() - firstSync > 25000);
+    if (sig !== aliveSig) { aliveSig = sig; net(); }
+  }
+  function heard(id, say) { if (id !== aliveId) { alive.set(id, {s: say, t: Date.now()}); aliveCheck(); } }
+  setInterval(ping, 8000);
+  if (o.host) setInterval(aliveCheck, 3000);
+  function phone(uid) {
+    if (uid === o.uid) return 'ok';
+    const a = alive.get(uid);
+    if (!a) return firstSync && Date.now() - firstSync > 25000 ? 'weg' : '?';
+    return !fresh(a) ? 'weg' : a.s === '0' ? 'slaapt' : 'ok';
+  }
+
   async function onMsg(c, topic, payload, retained) {
     if (!topic.startsWith(o.prefix + '/')) return;
     const path = topic.slice(o.prefix.length + 1);
     if (path.startsWith('sys/')) {
       if (path === 'sys/sync/' + c.cid && c.onMarker) c.onMarker();
+      else if (o.host && path.startsWith('sys/alive/')) heard(path.slice(10), td.decode(payload.subarray(0, 4)));
       else if (o.host && path.startsWith('sys/hello/') && path !== 'sys/hello/' + c.cid && c.synced) helloSoon(c);
       return;
     }
@@ -359,6 +383,7 @@ function createStore(o) {
     heal(c);
     c.publish(o.prefix + '/sys/hello/' + c.cid, te.encode('1'), false);
     if (!firstSync) firstSync = Date.now();
+    ping();
     tryReady();
     net();
   }
@@ -373,7 +398,10 @@ function createStore(o) {
       if (waited < 2500 || (!settled && waited < 8000)) { readyT = setTimeout(tryReady, 250); return; }
     }
     ready = true;
-    if (o.host && !(cache.get('game/room') || {}).d) localWrite('game/room', {created: Date.now()});
+    const rm = (cache.get('game/room') || {}).d;
+    if (o.host && !rm) localWrite('game/room', {created: Date.now()});
+    else if (o.host && rm.next && hashNow() === 'jury') localWrite('game/room', {created: rm.created}); /* old quiz opened again on purpose */
+    else if (rm?.next) return roomCheck();
     for (const l of listeners) l.fire();
     setTimeout(roomCheck, 4000);
   }
@@ -413,8 +441,11 @@ function createStore(o) {
   }
 
   /* team side: does this quiz exist? */
-  let missing = false;
+  let missing = false, moving = false;
   function roomCheck() {
+    /* The quizmaster made a new code: every open device moves along. */
+    const next = (cache.get('game/room') || {}).d?.next;
+    if (ready && !moving && next && validCode(String(next)) && next !== o.code) { moving = true; o.onNext?.(next); return; }
     if (o.host || !ready) return;
     const has = !!(cache.get('game/room') || {}).d;
     if (has === !missing) return;
@@ -481,6 +512,14 @@ function createStore(o) {
     sent: path => acked.get(path)?.d,
     isReady: () => ready,
     isMissing: () => missing,
+    ping, phone,
+    tvs: () => [...alive.values()].filter(a => fresh(a) && a.s.startsWith('tv')).map(a => a.s),
+    async moveTo(next) {
+      moving = true;
+      localWrite('game/room', Object.assign({created: Date.now()}, (cache.get('game/room') || {}).d, {next}));
+      const t0 = Date.now(), done = () => acked.get('game/room')?.d?.next === next;
+      while (Date.now() - t0 < (done() ? 600 : 2500)) await new Promise(f => setTimeout(f, 50));
+    },
     online: () => conns.filter(c => c.state === 'up' && c.synced).length,
   };
 }
@@ -575,22 +614,24 @@ function askPin(isTv, needCode, codeHint) {
     draw('');
   });
 }
-function askCode(msg) {
+function askCode(msg, saved) {
   return new Promise(resolve => {
     const g = gateEl();
     g.innerHTML = card('Doe mee!', 'Typ de quizcode die op het tv-scherm staat. Je hebt geen account nodig.',
       `<form class="stack" id="kqcodef" style="margin-top:16px">
         <label for="kqcode2" style="font-weight:800">Quizcode</label>
-        <input id="kqcode2" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="Bijvoorbeeld 7KQ M4P" required style="font-size:24px;letter-spacing:.12em;text-transform:uppercase">
+        <input id="kqcode2" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="7KQ M4P" required style="font-size:24px;letter-spacing:.12em;text-transform:uppercase">
         <button class="btn wide" type="submit" style="margin-top:10px">Verder</button>
+        ${saved ? `<button class="btn ghost wide" type="button" id="kqsame">Terug naar quiz ${esc(fmtCode(saved))}</button>` : ''}
         ${msg ? `<p class="bad" style="font-weight:700" role="alert">${esc(msg)}</p>` : ''}
       </form>
       <p class="note" style="margin-top:16px">Ben je de quizmaster? <a href="${esc(pageBase())}?jury" class="lnk">Open het jurypaneel</a>.</p>`);
     g.querySelector('#kqcode2').focus();
+    if (saved) g.querySelector('#kqsame').onclick = () => resolve(saved);
     g.querySelector('#kqcodef').onsubmit = e => {
       e.preventDefault();
       const c = cleanCode(g.querySelector('#kqcode2').value);
-      if (!validCode(c)) { resolve(askCode('Die code klopt niet: het zijn 6 letters en cijfers.')); return; }
+      if (!validCode(c)) { resolve(askCode('Die code klopt niet: het zijn 6 letters en cijfers.', saved)); return; }
       resolve(c);
     };
   });
@@ -667,7 +708,8 @@ async function setup() {
     const saved = cleanCode(ls.get('kq-team-code'));
     if (validCode(urlCode)) code = urlCode;
     else {
-      code = (!urlCode && validCode(saved)) ? saved : await askCode(urlCode ? 'Die code in de link klopt niet. Typ hem hieronder.' : '');
+      /* Without a code in the link: always ask, a phone may still remember yesterday's or the practice quiz. */
+      code = await askCode(urlCode ? 'Die code in de link klopt niet. Typ hem hieronder.' : '', validCode(saved) ? saved : '');
       history.replaceState(null, '', pageBase() + '?c=' + code);
     }
     ls.set('kq-team-code', code);
@@ -676,11 +718,17 @@ async function setup() {
   const {prefix, key} = await roomKeys(code);
   const markKey = host ? await juryKey(code, quiz) : null;
   room = {code, host, uid};
-  store = createStore({code, prefix, key, markKey, uid, host, quiz: host ? quiz : null});
+  store = createStore({code, prefix, key, markKey, uid, host, quiz: host ? quiz : null, onNext});
   return {
     db: store.db,
     user: {isOwner: async () => host, id: async () => uid, can: async () => true},
   };
+}
+function onNext(next) {
+  if (!room.host) { ls.set('kq-team-code', next); location.replace(pageBase() + '?c=' + next); return; }
+  ls.set(DEMO_MODE ? 'kq-host-code-oefen' : 'kq-host-code', next);
+  history.replaceState(null, '', pageBase() + (DEMO_MODE ? '?oefen' : '') + '#' + hashNow());
+  location.reload();
 }
 addEventListener('hashchange', () => {
   const h = hashNow();
@@ -703,6 +751,10 @@ function netLabel(c) {
 }
 /* The last version of a document that a server confirmed. */
 window.kqSent = path => store ? store.sent(path) : undefined;
+window.kqPhone = uid => store ? store.phone(uid) : '?';
+window.kqTvs = () => store ? store.tvs() : [];
+window.kqPing = () => { if (store) store.ping(); };
+window.kqServers = () => store ? [store.online(), store.conns.length] : [0, 0];
 window.kqOnline = () => !!store && store.online() > 0;
 /* Takeover: a new phone continues as an existing team with the code from the jury panel. */
 window.kqTeamCode = uid => { let h = 2166136261; for (const ch of room.code + '|' + uid) h = Math.imul(h ^ ch.charCodeAt(0), 16777619) >>> 0; return String(10000 + ((h ^ (h >>> 15)) >>> 0) % 90000); };
@@ -760,8 +812,11 @@ document.addEventListener('click', async e => {
   } else if (a === 'share') {
     try { await navigator.share({title: 'Familie kerstquiz', text: 'Doe mee met de kerstquiz! Quizcode ' + fmtCode(room.code), url: teamLink()}); } catch (err) {}
   } else if (a === 'newcode') {
-    if (confirm('Een nieuwe quiz starten met een nieuwe code? Teams moeten dan opnieuw de nieuwe link openen. De huidige quiz blijft bewaard op dit toestel.')) {
-      ls.set(DEMO_MODE ? 'kq-host-code-oefen' : 'kq-host-code', newCode());
+    if (confirm('Een nieuwe quiz starten met een nieuwe code? Toestellen die nu open staan, gaan vanzelf mee; teams melden zich dan opnieuw aan. De huidige quiz blijft bewaard op dit toestel.')) {
+      const next = newCode();
+      b.disabled = true;
+      await store.moveTo(next);
+      ls.set(DEMO_MODE ? 'kq-host-code-oefen' : 'kq-host-code', next);
       history.replaceState(null, '', pageBase() + (DEMO_MODE ? '?oefen' : '') + '#jury');
       location.reload();
     }
