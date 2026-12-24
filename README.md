@@ -4,8 +4,57 @@ Quiz-app voor een familiequiz met kerst. Elk team antwoordt op zijn eigen gsm, z
 
 - Teams: open de link of scan de QR-code op het tv-scherm.
 - Quizmaster: open de pagina met `#jury` achter de link en typ de pincode.
+- Oefenen zonder pincode: zet `?oefen#jury` achter de link.
 - Servertest: zet `?diag` achter de link.
 
-De vragen en antwoorden zitten versleuteld in de pagina. Alles wat tijdens de quiz over de (openbare) servers gaat, is versleuteld met de quizcode.
+## Op de avond zelf
+
+- Laat elk toestel de pagina herladen als er net iets aan de quiz gewijzigd is. Oude en nieuwe versies zien elkaar niet.
+- Valt een gsm uit? Open op een andere gsm de teamlink en typ de **overnamecode**. Die staat in het jurypaneel bij Teams.
+- Kwam een antwoord te laat binnen, dan staat er bij de jury een knop **Toch meetellen**.
+
+## Vragen wijzigen
+
+1. Open `vragen.html` achter de link van de quiz en typ de pincode.
+2. Pas de tekst aan. De pagina meldt meteen wat er niet klopt.
+3. Klik op **Versleutelen en vragen.js downloaden**.
+4. Zet dat bestand op GitHub in de map `js`, over het oude `vragen.js`.
+
+Doe dit niet tijdens een quiz. Bewaar de leesbare vragen nooit op GitHub.
+
+| `kind` van de ronde | Wat een vraag nodig heeft |
+| --- | --- |
+| `mc` (meerkeuze) | `q`, `opts`, `a` (0 = A, 1 = B, …), `show` |
+| `tf` (waar of niet waar) | `q`, `a` (`true` of `false`), `show` |
+| `open` | `q`, `show` en `acc` (lijst juiste antwoorden), `num` (een getal) of `all` (lijst van onderdelen, elk met zijn juiste antwoorden) |
+| `tie` (schiftingsvraag) | `q`, `num`, `show` |
+| `act` (doe-ronde) | geen vragen, wel `items` met `id`, `label` en `max` |
+| `fam` (familieronde) | geen vragen, wel `prompts` met `id` en `q` |
+
+Extra velden: `img` (foto), `pts` (punten), `dbt` (antwoorden die de jury moet beoordelen) en `res: true` (reservevraag, valt weg bij 'Kort spelen'). Elk `id` komt maar één keer voor.
+
+## Hoe het werkt
+
+| Bestand | Inhoud |
+| --- | --- |
+| `js/vragen.js` | de versleutelde vragen en antwoorden |
+| `js/net.js` | verbinding, versleuteling, opslag, pincode en quizcode |
+| `js/app.js` | spelverloop, punten en alle schermen |
+| `js/beheer.js` | de pagina `vragen.html` |
+| `js/qr.js` | QR-code |
+
+Alles wat tijdens de quiz over de (openbare) servers gaat, is versleuteld met een sleutel uit de quizcode. Jury- en tv-schermen aanvaarden scores alleen van toestellen waarop de pincode gebruikt is.
+
+Wijzig je een bestand in `js` of `css`, verhoog dan het getal achter `?v=` in `index.html` en `vragen.html`, zodat elk toestel de nieuwe versie laadt.
+
+## Tests
+
+Hiervoor heb je Node.js nodig. De tests spelen de quiz na in een echte browser, met eigen testservers.
+
+```bash
+npm install
+npx playwright install chromium
+npm test
+```
 
 QR-code: QRCode for JavaScript, Copyright (c) 2009 Kazuhiko Arase, MIT-licentie.
