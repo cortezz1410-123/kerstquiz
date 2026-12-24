@@ -91,7 +91,7 @@ async function world(brokers = [{}]) {
 function human(p) {
   const click = p.click.bind(p); let last = 0;
   p.click = async (sel, o) => {
-    if (/data-act="?(next|lock|reopen|reveal1?|rnext|rall|rv|finish|awards|lobby)\b/.test(sel)) await sleep(Math.max(0, last + 520 - Date.now()));
+    if (/data-act="?(next|lock|reopen|solve|pause|resume|reveal1?|rnext|rall|rv|finish|awards|lobby)\b/.test(sel)) await sleep(Math.max(0, last + 520 - Date.now()));
     await click(sel, o); last = Date.now();
   };
 }

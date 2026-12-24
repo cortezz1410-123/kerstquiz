@@ -214,6 +214,7 @@ table.sc th,table.sc td{padding:8px 6px;text-align:center;border-bottom:1px soli
 table.sc th:first-child,table.sc td:first-child{text-align:left}
 table.sc td.tot{font-size:19px;font-weight:800;color:var(--gold)}
 .clk{display:contents}
+.keep{display:block;width:100%;max-width:360px;margin:14px auto 0;border-radius:14px}
 .wait{position:fixed;left:50%;bottom:16px;transform:translateX(-50%);width:max-content;max-width:calc(100vw - 32px);padding:12px 18px;border-radius:14px;background:#3A0618;color:#fff;font-weight:700;z-index:15;pointer-events:none}
 .modal{position:fixed;inset:0;background:rgba(58,6,24,.8);display:grid;place-items:center;padding:16px;z-index:20}
 .modal .card{max-width:460px;width:100%}

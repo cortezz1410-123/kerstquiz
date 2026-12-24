@@ -155,7 +155,7 @@ class Mqtt {
    newest stamp wins, so two jury devices can work at the same time. A stamp without a value means: removed.
    'ep' (epoch) changes when the jury wipes everything; a newer epoch replaces the whole book. */
 const BOOK = 'game/book';
-const DEPTH = {q: 2, act: 3, jokers: 2, jsnap: 1, qat: 1, shuts: 1, fam: 1};
+const DEPTH = {q: 2, act: 3, jokers: 2, jsnap: 1, qat: 1, shuts: 1, fam: 1, shown: 1};
 const stampOf = (v, w) => v.toString(36).padStart(9, '0') + String(w).slice(-4);
 function splitBook(d) {
   const m = new Map();
