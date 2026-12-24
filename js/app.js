@@ -66,7 +66,7 @@ function rounds(b = S.book) {
   const short = !!b?.short;
   return roundsRaw().map(r => {
     let rr = r.kind === 'fam' ? famRound(r, b) : r;
-    if (short && rr.questions?.some(q => q.res)) rr = Object.assign({}, rr, {questions: rr.questions.filter(q => !q.res || b?.q?.[q.id])});
+    if (short && rr.questions?.some(q => q.res)) rr = Object.assign({}, rr, {questions: rr.questions.filter(q => !q.res || b?.q?.[q.id] || st().qid === q.id)});
     if (short && rr.items?.some(i => i.res)) {
       const played = id => Object.values(b?.act?.[r.id]?.[id] || {}).some(v => Number(v) > 0) || st().stage?.id === id;
       rr = Object.assign({}, rr, {items: rr.items.filter(i => !i.res || played(i.id)), stages: (rr.stages || []).filter(sg => !sg.res || played(sg.id))});
@@ -249,6 +249,12 @@ function grade(r, q, v) {
 }
 
 /* ---------- scores ---------- */
+/* Until the first question of a round opens, the choice of the team itself counts; then it is fixed in the book. */
+function jokersOf(b, rid) {
+  const set = new Set(b?.jokers?.[rid] || []);
+  if (!b?.jsnap?.[rid]) for (const id of teamIds()) if (S.teams[id].joker === rid) set.add(id);
+  return [...set];
+}
 function computeBoard(b) {
   const rs = rounds(b);
   const tq = rs.find(r => r.kind === 'tie')?.questions?.[0];
@@ -259,7 +265,7 @@ function computeBoard(b) {
       let p = 0;
       if (r.kind === 'act') { for (const it of r.items) p += Number(b.act?.[r.id]?.[it.id]?.[id] || 0); }
       else for (const q of r.questions) { const e = b.q?.[q.id]?.[id]; if (effOk(e) === true) p += (q.pts || r.points || 1); if (q.ownerIds?.includes(id) && famFooled(q, b)) p += 2; }
-      if ((b.jokers?.[r.id] || []).includes(id)) p *= 2;
+      if (jokersOf(b, r.id).includes(id)) p *= 2;
       per[r.id] = p; total += p;
     }
     const e = tq ? b.q?.[tq.id]?.[id] : null;
@@ -322,9 +328,10 @@ function subscribe() {
     const prev = S.state;
     S.state = s.exists ? s.data() : null;
     if (mode === 'team' && prev?.open && prev.qid && !(S.state?.open && S.state.qid === prev.qid)) flushDraft(prev.qid, prev.pub?.kind);
+    if (prev?.qid !== S.state?.qid) S.typeMsg = null;
     fresh('state', s); clearTimeout(slowT); sched();
   }, err);
-  db.doc('game/book').onSnapshot(s => { if (!bookT) { S.book = s.exists ? s.data() : null; bookBase = clone(S.book); } fresh('book', s); sched(); }, err);
+  db.doc('game/book').onSnapshot(s => { if (!bookT) { const ep = S.book && (S.book.ep || 0); S.book = s.exists ? s.data() : null; bookBase = clone(S.book); if (ep != null && S.book && (S.book.ep || 0) !== ep) forgetTyped(); } fresh('book', s); sched(); }, err);
   db.collection('teams').onSnapshot(qs => {
     const t = {}; qs.docs.forEach(d => { if (d.exists) t[d.id] = d.data(); });
     S.teams = t; fresh('teams', qs); sched();
@@ -447,6 +454,9 @@ function startRound(rid) { juryTab = 'nu'; closeThen(() => doStartRound(rid)); }
 function doStartRound(rid) {
   let r = roundById(rid); if (!r) return;
   if (r.sub === 'fam' && !r.questions.length) { const b = bookNow(); (b.fam ??= {})[rid] = buildFamPlan(r.src); putBook(b); r = roundById(rid); }
+  if (S.book?.jsnap?.[rid]) { /* played again: the teams choose their joker again */
+    const b = bookNow(); delete b.jsnap[rid]; b.jokers[rid] = (b.jokers[rid] || []).filter(id => S.teams[id]?.joker !== rid); putBook(b);
+  }
   putState({phase: r.kind === 'act' ? 'activity' : 'intro', round: rid, qid: null, open: false, reveal: false, board: false, rq: null, timer: null, stage: null, pub: roundPub(r)});
 }
 function openQ(qid) { juryTab = 'nu'; closeThen(() => doOpenQ(qid)); }
@@ -496,7 +506,7 @@ function shortBar() {
   const on = !!S.book?.short;
   return `<div class="shortbar" style="margin-top:14px"><div class="seg"><button data-act="short" data-v="0" aria-pressed="${!on}">Alles spelen</button><button data-act="short" data-v="1" aria-pressed="${on}">Kort spelen</button></div><span class="muted" style="font-size:14px">${on ? `Reservevragen worden overgeslagen: ${countQs(true)} vragen in plaats van ${countQs(false)}. Speelduur ± ${fmtDur(playMinutes(true))} in plaats van ± ${fmtDur(playMinutes(false))}.` : `${countQs(false)} vragen, ± ${fmtDur(playMinutes(false))}. ‘Kort spelen’ maakt er ${countQs(true)} van, ± ${fmtDur(playMinutes(true))}.`}</span></div>`;
 }
-function reopen() { const s = st(); if (s.qid) putState(Object.assign({}, s, {open: true, phase: 'question', reveal: false, auto: false, timer: newTimer(timerPref)})); }
+function reopen() { const s = st(); if (s.qid) putState(Object.assign({}, s, {open: true, phase: 'question', reveal: false, board: false, auto: false, timer: newTimer(timerPref)})); }
 function addTime(secs) {
   const s = st(), t = s.timer;
   putState(Object.assign({}, s, {timer: t && nowT() < t.end ? {end: t.end + secs * 1000, secs: t.secs + secs} : newTimer(secs)}));
@@ -506,7 +516,7 @@ function setStage(id) {
   const s = st(), r = roundById(s.round); if (!r) return;
   const sg = (r.stages || []).find(x => x.id === id); if (!sg) return;
   const cur = s.stage?.id === id;
-  putState(Object.assign({}, s, {stage: cur ? null : sg, timer: null}));
+  putState(Object.assign({}, s, {stage: cur ? null : sg, board: false, timer: null}));
 }
 function nextQ() {
   const s = st(), r = roundById(s.round); if (!r) return;
@@ -518,7 +528,7 @@ function prevQ() {
   const qs = r.questions || [], i = qs.findIndex(q => q.id === s.qid);
   if (i > 0) openQ(qs[i - 1].id);
 }
-function endRound() { closeThen(() => putState(Object.assign({}, st(), {phase: 'review', open: false, timer: null}))); }
+function endRound() { closeThen(() => putState(Object.assign({}, st(), {phase: 'review', open: false, board: false, timer: null}))); }
 function reveal(one) {
   const s = st(), r = roundById(s.round); if (!r) return;
   putState(Object.assign({}, s, {phase: 'results', open: false, reveal: true, board: false, rq: one && r.questions?.length ? 0 : null,
@@ -590,17 +600,23 @@ function mark(qid, tid) {
 }
 function setAct(rid, iid, tid, n) { const b = bookNow(); ((b.act[rid] ??= {})[iid] ??= {})[tid] = n; putBookSoon(b); }
 function toggleJoker(rid, tid) {
-  const b = bookNow(); const set = new Set(b.jokers[rid] || []);
-  set.has(tid) ? set.delete(tid) : set.add(tid);
-  b.jokers[rid] = [...set]; putBook(b);
+  const b = bookNow(), list = b.jokers[rid] || [], t = S.teams[tid]; if (!t) return;
+  const on = jokersOf(b, rid).includes(tid), inBook = !!b.jsnap[rid] || roundById(rid)?.kind === 'act';
+  const own = joker => { S.teams = Object.assign({}, S.teams, {[tid]: Object.assign({}, t, {joker})}); write('teams/' + tid, ref => ref.update({joker})); };
+  if (on && t.joker === rid) own(null);
+  if (!on && !inBook) own(rid);
+  if (on || inBook) b.jokers[rid] = on ? list.filter(id => id !== tid) : [...list, tid];
+  putBook(b);
 }
+let paperAt = 0;
 async function addPaperTeam() {
   const name = (drafts.pname || '').trim().slice(0, 30);
+  if (!name && Date.now() - paperAt < 700) return; /* second half of a double click */
   if (!name || nameTaken(name)) { S.paperMsg = name ? `Er is al een team ‘${name}’. Kies een andere naam.` : 'Geef het team eerst een naam.'; sched(); return; }
   const id = 'papier-' + Math.random().toString(36).slice(2, 10);
   const used = new Set(Object.values(S.teams).map(t => t.emoji));
   const t = {name, emoji: EMOJIS.find(e => !used.has(e)) || '📝', joinedAt: Date.now(), joker: null, paper: true};
-  drafts.pname = ''; S.paperMsg = null;
+  paperAt = Date.now(); drafts.pname = ''; S.paperMsg = null;
   const inp = document.getElementById('pname'); if (inp) inp.value = '';
   S.teams = Object.assign({}, S.teams, {[id]: t}); sched();
   await write('teams/' + id, ref => ref.set(t));
@@ -622,7 +638,11 @@ function paperAnswer(pid, qid, v) {
 async function removeTeam(tid) {
   await write('teams/' + tid, ref => ref.delete());
   await write('answers/' + tid, ref => ref.delete());
-  const b = bookNow(); putBook(b);
+  const b = bookNow();
+  for (const q of Object.values(b.q)) delete q[tid];
+  for (const r of Object.values(b.act)) for (const i of Object.values(r)) delete i[tid];
+  for (const rid in b.jokers) b.jokers[rid] = b.jokers[rid].filter(id => id !== tid);
+  putBook(b);
 }
 async function resetAll(alsoTeams) {
   const short = !!S.book?.short; /* a choice, not a result */
@@ -630,7 +650,7 @@ async function resetAll(alsoTeams) {
   for (const id of ids) { const fam = !alsoTeams && S.answers[id]?.fam; await write('answers/' + id, ref => fam ? ref.set({fam}) : ref.delete()); }
   if (alsoTeams) for (const id of Object.keys(S.teams)) await write('teams/' + id, ref => ref.delete());
   else for (const id of Object.keys(S.teams)) if (S.teams[id].joker) await write('teams/' + id, ref => ref.update({joker: null}));
-  clearTimeout(bookT); bookT = null; S.book = null; bookBase = null; boardSent = '';
+  clearTimeout(bookT); bookT = null; S.book = null; bookBase = null; boardSent = ''; forgetTyped();
   await write('game/book', ref => ref.set({q: {}, act: {}, jokers: {}, jsnap: {}, board: [], short, at: Date.now(), ep: Date.now()}));
   await toLobby();
 }
@@ -659,6 +679,8 @@ async function joinTeam() {
   } catch (e) { S.joinMsg = 'Meedoen lukt niet. Vraag de quizmaster om je uit te nodigen als bewerker.'; sched(); }
 }
 function setJoker(rid) { write('teams/' + me, ref => ref.update({joker: rid})); }
+/* What was typed before the jury wiped everything must not be sent again. */
+const forgetTyped = () => { const {name, emoji, tcode, pname} = drafts; drafts = {name, emoji, tcode, pname}; clearTimeout(autoT); };
 function flushDraft(qid, kind) {
   if (!qid || (kind !== 'open' && kind !== 'tie')) return;
   const d = drafts[qid]; if (d == null || d.trim() === '') return;
@@ -694,7 +716,8 @@ function morphChildren(cur, nxt) {
     if (c.nodeType !== 1) { if (c.nodeValue !== n.nodeValue) c.nodeValue = n.nodeValue; continue; }
     for (const at of [...c.attributes]) if (!n.hasAttribute(at.name) && !(c.tagName === 'DETAILS' && at.name === 'open')) c.removeAttribute(at.name);
     for (const at of [...n.attributes]) if (c.getAttribute(at.name) !== at.value) c.setAttribute(at.name, at.value);
-    if (c.tagName === 'INPUT' && c !== document.activeElement) { const v = n.getAttribute('value') ?? ''; if (c.value !== v) c.value = v; }
+    if (c.type === 'checkbox') c.checked = n.hasAttribute('checked');
+    else if (c.tagName === 'INPUT' && c !== document.activeElement) { const v = n.getAttribute('value') ?? ''; if (c.value !== v) c.value = v; }
     morphChildren(c, n);
   }
   for (let i = b.length; i < a.length; i++) a[i].remove();
@@ -708,7 +731,7 @@ function paint(html, key) {
     const t = document.createElement('template'); t.innerHTML = html;
     for (const el of app.querySelectorAll('[data-live]')) {
       const n = t.content.querySelector(`[data-live="${el.dataset.live}"]`);
-      if (n && n.innerHTML !== el.innerHTML) el.innerHTML = n.innerHTML;
+      if (n && (n.dataset.sig ? n.dataset.sig !== el.dataset.sig : n.innerHTML !== el.innerHTML)) { el.innerHTML = n.innerHTML; if (n.dataset.sig) el.dataset.sig = n.dataset.sig; }
     }
     return;
   }
@@ -724,7 +747,7 @@ const scene = r => window.kqScene?.(themeOf(r)) || '';
 let themeWas = null;
 function setTheme() {
   const s = st(), root = document.documentElement;
-  const t = !connected || mode === 'jury' || !s.pub || s.phase === 'lobby' || (mode === 'tv' && s.board && s.phase !== 'end') || (mode === 'team' && !S.teams[me]) ? '' : s.phase === 'end' ? 'finale' : themeOf(s.pub);
+  const t = !connected || mode === 'jury' || (!s.pub && s.phase !== 'end') || s.phase === 'lobby' || (mode === 'tv' && s.board && s.phase !== 'end') || (mode === 'team' && !S.teams[me]) ? '' : s.phase === 'end' ? 'finale' : themeOf(s.pub);
   if (t === themeWas) return;
   themeWas = t; if (t) root.dataset.theme = t; else delete root.dataset.theme;
   document.querySelector('meta[name=theme-color]')?.setAttribute('content', getComputedStyle(root).getPropertyValue('--bg').trim());
@@ -739,7 +762,15 @@ function render() {
   paint(html, key);
 }
 const render0 = render;
-render = function () { render0(); try { fxAfter(); } catch (e) {} try { famKeep(); boardKeep(); } catch (e) {} try { flyReacts(); preload(); fitPhone(); } catch (e) {} };
+let tabWas = null;
+function juryAfter() {
+  if (mode !== 'jury') { tabWas = null; return; }
+  if (tabWas && tabWas !== juryTab) scrollTo(0, 0); /* a new screen starts at the top */
+  tabWas = juryTab;
+  if (modal && !modal.seen) { modal.seen = true; app.querySelector('[data-act=modal-no]')?.focus(); }
+}
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && modal) { modal = null; sched(); } });
+render = function () { render0(); juryAfter(); try { fxAfter(); } catch (e) {} try { famKeep(); boardKeep(); } catch (e) {} try { flyReacts(); preload(); fitPhone(); } catch (e) {} };
 function famKeep() {
   if (!owner || mode !== 'jury' || !S.quiz || !S.loaded.book || !S.loaded.state || busy) return;
   const fr = famRaw(); if (!fr) return;
@@ -914,11 +945,11 @@ function tvAwards(A) {
 const REACTS = ['😂', '👏', '😱', '🎄'];
 let reactLast = 0, reactSent = null;
 function reactBar() {
-  return `<p class="react-l">Reageer op het tv-scherm</p><div class="react">${REACTS.map(e => `<button data-act="react" data-v="${e}" class="${reactSent === e ? 'sent' : ''}" aria-label="Stuur ${e} naar de tv">${e}</button>`).join('')}</div>`;
+  return `<p class="react-l">Reageer op het tv-scherm</p><div class="react">${REACTS.map(e => `<button data-act="react" data-v="${e}" class="${reactSent === e ? 'sent' : ''}"${reactSent ? ' disabled' : ''} aria-label="Stuur ${e} naar de tv">${e}</button>`).join('')}</div>`;
 }
 function sendReact(e) {
   const t = Date.now(); if (t - reactLast < 1500 || !me) return;
-  reactLast = t; reactSent = e; setTimeout(() => { if (reactSent === e) { reactSent = null; sched(); } }, 600);
+  reactLast = t; reactSent = e; setTimeout(() => { reactSent = null; sched(); }, 1500);
   const entry = {e, n: (S.my?.react?.n || 0) + 1, at: nowT()};
   S.my = Object.assign({}, S.my, {react: entry}); sched();
   write('answers/' + me, async ref => {
@@ -953,6 +984,7 @@ function teamView() {
   if (!me) return [msgView('Meedoen lukt niet', 'Herlaad de pagina of open de link opnieuw.'), 'noid'];
   if (S.readOnly) return [msgView('Je kan nog niet meespelen', 'Herlaad de pagina of open de link opnieuw.'), 'ro'];
   if (!S.loaded.teams && !Object.keys(S.teams).length) return [modeBar('team-test') + msgView('Even geduld…', 'De quiz wordt geladen.') + errLine(), 'load'];
+  if (s.phase && s.phase !== 'lobby') teamEdit = false;
   if (!t || teamEdit) return [modeBar('team-test') + joinView(t) + errLine(), 'join'];
   const band = `<div class="tband"><span class="tl"><span class="te">${esc(t.emoji || '🎄')}</span><span>${esc(tName(me))}</span></span>${pub.n ? `<span class="pill">${pub.kind === 'tie' ? 'Finale' : `Ronde ${esc(pub.n)}${pub.num ? ` · vraag ${esc(pub.num)}/${esc(pub.total)}` : ''}`}</span>` : ''}</div>`;
   let body = '', key = s.phase + '|' + (s.rq ?? '') + '|' + (s.qid || '') + '|' + !!s.open + '|' + timeUp(s);
@@ -978,7 +1010,7 @@ function joinView(t) {
     <input id="tname" maxlength="30" autocomplete="off" value="${esc(name)}" placeholder="Bijvoorbeeld De Rendieren">
     <span style="font-weight:800;margin-top:6px">Icoon</span>
     <div class="emojis">${EMOJIS.map(e => `<button type="button" data-act="emoji" data-v="${e}" aria-pressed="${e === em}" aria-label="Icoon ${e}"${emojiTaken(e, me) && EMOJIS.some(x => !emojiTaken(x, me)) ? ' disabled' : ''}>${e}</button>`).join('')}</div>
-    <button class="btn wide" type="submit" style="margin-top:10px">${t ? 'Opslaan' : 'Meedoen'}</button>
+    <button class="btn wide" type="submit" style="margin-top:10px">${t ? 'Opslaan' : 'Meedoen'}</button>${t ? '<button class="btn ghost wide" type="button" data-act="edit-no">Annuleren</button>' : ''}
     ${S.joinMsg ? `<p class="bad" style="font-weight:700">${esc(S.joinMsg)}</p>` : ''}
   </form></div>${!t && !owner && window.kqTakeover && teamIds().length ? `<div class="card" data-k="take"><h3>Andere gsm voor jullie team?</h3><p class="muted" style="margin-top:6px">Is jullie vorige gsm uitgevallen? Vraag de quizmaster om de overnamecode. Jullie punten en antwoorden blijven behouden.</p>
   <form class="stack" data-form="take" style="margin-top:12px"><label for="tcode" style="font-weight:800">Overnamecode</label><input id="tcode" inputmode="numeric" maxlength="7" autocomplete="off" value="${esc(drafts.tcode || '')}" placeholder="5 cijfers"><button class="btn ghost wide" type="submit">Verder als dat team</button>
@@ -1037,7 +1069,7 @@ function teamIntro(t, pub) {
   let jk = '';
   if (pub.joker) {
     const used = jokerUsedIn();
-    if (used === pub.round) jk = `<div class="joker jk"><h3>🃏 Joker ingezet!</h3><p class="muted" style="margin-top:6px">Jullie punten van deze ronde tellen dubbel.</p><button class="btn ghost small" data-act="joker" data-v="" style="margin-top:12px">Toch niet</button></div>`;
+    if (used === pub.round) jk = `<div class="joker jk"><h3>🃏 Joker ingezet!</h3><p class="muted" style="margin-top:6px">Jullie punten van deze ronde tellen dubbel.</p>${t.joker === pub.round && !(S.book?.jokers?.[pub.round] || []).includes(me) ? '<button class="btn ghost small" data-act="joker" data-v="" style="margin-top:12px">Toch niet</button>' : ''}</div>`;
     else if (used) jk = `<div class="joker"><p class="muted">Jullie joker is al gebruikt in ronde ${esc(roundNumById(used))}.</p></div>`;
     else if (pub.lastJoker) jk = `<div class="joker jk"><h3>🃏 Laatste kans voor jullie joker!</h3><p class="muted" style="margin-top:6px">Dit is de laatste ronde waarin de joker nog kan. Zet hem in, anders gaat hij verloren: de punten van deze ronde tellen dan dubbel.</p><button class="btn gold" data-act="joker" data-v="${esc(pub.round)}" style="margin-top:12px">Joker inzetten voor deze ronde</button></div>`;
     else jk = `<div class="joker jk"><h3>🃏 Joker inzetten?</h3><p class="muted" style="margin-top:6px">Elk team mag één keer een joker inzetten: dan tellen de punten van die ronde dubbel. Kies vóór de eerste vraag.</p><button class="btn gold" data-act="joker" data-v="${esc(pub.round)}" style="margin-top:12px">Joker inzetten voor deze ronde</button></div>`;
@@ -1062,7 +1094,7 @@ function teamQuestion(s, pub) {
   if (pub.quote) q = `<p class="muted" style="font-weight:800">${esc(pub.q)}</p><p class="qquote">“${esc(pub.quote)}”</p><p class="muted">Welk team schreef dit?</p>`;
   if (mine && s.open && !timeUp(s)) return `<div class="card fx-up" data-k="tq-${esc(qid)}">${head}${q}<div class="joker"><h3>🤫 Dit is jullie antwoord!</h3><p class="big" style="margin-top:6px">Hou je pokerface en kijk onschuldig rond. Raadt niemand het, dan krijgen jullie 2 bonuspunten.</p></div></div>`;
   if (kind === 'tie') head = `<div class="qhead"><span class="eyebrow">Schiftingsvraag</span></div>`;
-  if (s.open && s.timer) head += candleHTML(s.timer, true);
+  if (s.open) head += `<div class="clk" data-live="clk" data-sig="${s.timer?.end || 0}">${candleHTML(s.timer, true)}</div>`;
   if (!s.open || timeUp(s)) {
     return `<div class="card fx-shake" data-k="tc-${esc(qid)}">${head}${q}<div class="joker"><h3>${s.open ? 'De tijd is om! ⏰' : pickBy(qid, STAMPS)}</h3><p class="big" style="margin-top:6px">${mine ? '🤫 Dit was jullie eigen antwoord.' : saved != null && saved !== '' ? `Jullie antwoord: <b>${esc(fmtV(kind, pub.opts, saved))}</b>` : '<span class="muted">Jullie gaven geen antwoord.</span>'}</p>${!mine && saved != null && saved !== '' && !s.open ? lateNote(qid, saved) : ''}<p class="muted" style="margin-top:6px">Wacht op de volgende vraag.</p></div></div>`;
   }
@@ -1138,10 +1170,13 @@ function juryView() {
   else if (juryTab === 'scores') body = juryScores();
   else body = juryNow();
   const m = modal ? `<div class="modal" role="dialog" aria-modal="true"><div class="card"><h3>${esc(modal.title)}</h3><p class="muted" style="margin-top:8px">${esc(modal.text)}</p><div class="ctrl"><button class="btn" data-act="modal-yes">${esc(modal.yes)}</button><button class="btn ghost" data-act="modal-no">Annuleren</button></div></div></div>` : '';
-  return modeBar('jurypaneel') + `<nav class="tabs">${tabs.map(([k, l]) => `<button data-act="tab" data-v="${k}" aria-pressed="${juryTab === k}">${l}</button>`).join('')}</nav>${st().pub && !['lobby', 'end'].includes(st().phase) ? `<div class="rstrip" data-theme="${themeOf(st().pub)}"></div>` : ''}<div class="jwrap">${errLine()}${body}</div>${m}`;
+  const wait = busy && juryTab !== 'nu' ? '<div class="wait" role="status">Even geduld, de laatste antwoorden komen binnen…</div>' : '';
+  return modeBar('jurypaneel') + greyOut(`<nav class="tabs">${tabs.map(([k, l]) => `<button data-act="tab" data-v="${k}" aria-pressed="${juryTab === k}">${l}</button>`).join('')}</nav>${st().pub && !['lobby', 'end'].includes(st().phase) ? `<div class="rstrip" data-theme="${themeOf(st().pub)}"></div>` : ''}<div class="jwrap">${errLine()}${body}</div>${wait}${m}`);
 }
 function nextRoundOf(rid) { const rs = rounds(), i = rs.findIndex(r => r.id === rid); return i >= 0 ? rs[i + 1] || null : rs[0]; }
 function roundBtn(r, cls = 'btn') { return r ? `<button class="${cls}" data-act="start" data-v="${r.id}">${r.kind === 'tie' ? 'Start de schiftingsvraag' : `Start ronde ${r.n}: ${esc(r.title)}`}</button>` : ''; }
+const finishBtn = cls => `<button class="btn${cls || ''}" data-act="finish">Eindstand tonen</button>`;
+const afterRound = nr => nr ? roundBtn(nr) : finishBtn();
 function boardToggle() { if (st().phase === 'end') return ''; return `<button class="btn ghost" data-act="board" data-v="${st().board ? 0 : 1}">${st().board ? 'Scorebord verbergen' : 'Scorebord tonen'}</button>`; }
 function entryFor(r, q, tid) {
   const s = st(), isOpen = s.open && s.qid === q.id;
@@ -1186,15 +1221,15 @@ function answersBlock(r, q) {
     let pin = '';
     if (paper && r.kind === 'mc') pin = `<div class="pans">${(q.opts || []).map((o, k) => `<button data-act="pans" data-t="${esc(id)}" data-q="${esc(q.id)}" data-v="${k}" aria-pressed="${sameV(cur, k)}" aria-label="${LET[k]}: ${esc(o)}">${LET[k]}</button>`).join('')}</div>`;
     if (paper && r.kind === 'tf') pin = `<div class="pans"><button data-act="pans" data-t="${esc(id)}" data-q="${esc(q.id)}" data-v="true" aria-pressed="${cur === true}">Waar</button><button data-act="pans" data-t="${esc(id)}" data-q="${esc(q.id)}" data-v="false" aria-pressed="${cur === false}">Niet waar</button></div>`;
-    if (paper && r.kind === 'tie') pin = `<div class="pans"><input class="pnum" id="pt-${esc(id)}" data-paper="${esc(id)}" data-q="${esc(q.id)}" inputmode="decimal" value="${esc(cur ?? '')}" aria-label="Getal van ${esc(tName(id))}" placeholder="Getal"></div>`;
+    if (paper && r.kind === 'tie') pin = `<div class="pans"><input class="pnum" id="pt-${esc(id)}" data-paper="${esc(id)}" data-q="${esc(q.id)}" inputmode="decimal" value="${esc(S.numMsg?.id === id ? S.numMsg.v : cur ?? '')}" aria-label="Getal van ${esc(tName(id))}" placeholder="Getal">${S.numMsg?.id === id ? '<span class="bad" role="alert">Typ één getal, bijvoorbeeld 85.</span>' : ''}</div>`;
     if (paper && r.kind === 'open') pin = '<div class="v">Op papier: tik op de beoordeling.</div>';
     return `<div class="arow"><div>${tLabel(id)}${paper ? '<span class="tag">papier</span>' : offTag(id)}<div class="v">${e ? esc(fmtV(r.kind, q.opts, e.v) || 'Geen antwoord, wel punt gegeven') : '<span class="empty">nog niets</span>'}</div>${pin}${lateHTML(r, q, id)}</div>${r.kind === 'tie' ? (e && e.v != null ? `<span class="pill">${isFinite(Number(e.v)) ? gap(e.v, q.num) + ' ernaast' : '?'}</span>` : '') : markBtn(q.id, id, e, r.kind, q.opts)}</div>`;
   }).join('')}</div>`;
 }
 function timerCtrl(s) {
   return `<div class="row" style="margin-top:14px"><span class="muted" style="font-weight:800">Timer per vraag:</span><div class="seg">${TIMERS.map(t => `<button data-act="tpref" data-v="${t}" aria-pressed="${timerPref === t}">${t ? t + ' s' : 'Uit'}</button>`).join('')}</div>
-    ${s.open ? `<button class="btn ghost small" data-act="tadd" data-v="15">+15 s</button>${s.timer ? '<button class="btn ghost small" data-act="tstop">Timer stoppen</button>' : ''}` : ''}</div>
-    <label class="check"><input type="checkbox" data-pref="auto"${autoPref ? ' checked' : ''}> Sluit vanzelf zodra elk team gekozen heeft</label>`;
+    ${s.open && s.timer ? '<button class="btn ghost small" data-act="tadd" data-v="15">+15 s</button><button class="btn ghost small" data-act="tstop">Timer stoppen</button>' : ''}</div>
+    ${['mc', 'tf'].includes(s.pub?.kind) ? `<label class="check"><input type="checkbox" data-pref="auto"${(s.open ? s.auto : autoPref) ? ' checked' : ''}> Sluit vanzelf zodra elk team gekozen heeft${s.open && !s.auto && autoPref ? ' (nu uit: deze vraag is opnieuw geopend)' : ''}</label>` : ''}`;
 }
 /* Before the start: everything the quizmaster has to know at a glance. */
 function startCheck(ids) {
@@ -1216,10 +1251,10 @@ function juryNow() {
   if (!S.state || s.phase === 'lobby') {
     return `<div class="card"><p class="eyebrow">Klaar om te beginnen</p><h2 style="margin-top:6px">${ids.length} ${ids.length === 1 ? 'team is' : 'teams zijn'} aangemeld</h2>
       <div class="row" style="margin-top:12px">${ids.map(id => `<span class="pill">${esc(S.teams[id].emoji || '🎄')} ${esc(tName(id))}</span>`).join('') || '<span class="empty">Nog geen teams. Kijk bij Teams hoe je ze uitnodigt.</span>'}</div>
-      <div class="ctrl">${roundBtn(rounds()[0])}${boardToggle()}</div>${famJuryInfo()}</div>${startCheck(ids)}${window.kqInvite?.() || ''}`;
+      <div class="ctrl">${roundBtn(rounds()[0])}${boardToggle()}${rounds().some(isPlayed) ? finishBtn(' ghost') : ''}</div>${famJuryInfo()}</div>${startCheck(ids)}${window.kqInvite?.() || ''}`;
   }
-  if (!r) return `<div class="card"><p>Onbekende ronde.</p><div class="ctrl"><button class="btn" data-act="lobby">Terug naar het begin</button></div></div>`;
-  const head = `<p class="eyebrow">Ronde ${esc(r.n)} · ${esc(r.format)}</p><h2 style="margin-top:6px">${esc(r.emoji)} ${esc(r.title)}</h2>`;
+  if (!r && s.phase !== 'end') return `<div class="card"><p>Onbekende ronde.</p><div class="ctrl"><button class="btn" data-act="lobby">Terug naar het begin</button></div></div>`;
+  const head = !r ? '' : `<p class="eyebrow">Ronde ${esc(r.n)} · ${esc(r.format)}</p><h2 style="margin-top:6px">${esc(r.emoji)} ${esc(r.title)}</h2>`;
   if (s.phase === 'intro' && r.sub === 'fam') {
     const ok = r.questions.length;
     return `<div class="card">${head}<p class="muted" style="margin-top:8px">${esc(r.desc)}</p>${famJuryInfo()}
@@ -1227,7 +1262,7 @@ function juryNow() {
       <div class="ctrl">${ok ? `<button class="btn" data-act="open" data-v="${r.questions[0].id}">Vraag 1 openen</button>` : roundBtn(nextRoundOf(r.id), 'btn ghost')}${boardToggle()}</div>${ok ? '' : '<p class="note">Vult niemand iets in? Sla de ronde dan over met de knop hierboven.</p>'}${shortBar()}</div>`;
   }
   if (s.phase === 'intro') {
-    const jk = ids.filter(id => S.teams[id].joker === r.id);
+    const jk = jokersOf(S.book, r.id).filter(id => S.teams[id]);
     return `<div class="card">${head}<p class="muted" style="margin-top:8px">${r.joker ? 'De teams kunnen nu hun joker inzetten.' : ''}</p>
       ${r.joker ? `<p style="margin-top:8px"><b>Joker gekozen:</b> ${jk.length ? jk.map(id => esc(tName(id))).join(', ') : '<span class="muted">nog niemand</span>'}</p>` : ''}
       <div class="ctrl"><button class="btn" data-act="open" data-v="${r.questions[0].id}">${r.kind === 'tie' ? 'Vraag openen' : 'Vraag 1 openen'}</button>${boardToggle()}</div>${r.kind === 'tie' ? '' : shortBar()}</div>`;
@@ -1242,17 +1277,18 @@ function juryNow() {
         <div class="row" style="margin-top:12px">${s.stage ? `<button class="btn gold small" data-act="tstart" data-v="60">Start 60 s</button>${s.timer ? '<button class="btn ghost small" data-act="tstop">Timer stoppen</button>' : ''}${timerHTML(s.timer)}` : '<span class="muted">Kies eerst wat er op tv komt.</span>'}</div></div>` : ''}
       <p class="muted" style="margin-top:14px">Vul per team de punten in. Ze tellen meteen mee.</p>
       ${r.items.map(it => `<div style="margin-top:14px"><h3>${esc(it.label)}</h3>${ids.map(id => `<div class="steprow">${tLabel(id)}<div class="steps">${Array.from({length: it.max + 1}, (_, n) => `<button data-act="act" data-r="${r.id}" data-i="${it.id}" data-t="${esc(id)}" data-v="${n}" aria-pressed="${Number(act[it.id]?.[id] || 0) === n}">${n}</button>`).join('')}</div></div>`).join('') || '<p class="empty">Nog geen teams.</p>'}</div>`).join('')}
-      <div class="ctrl">${roundBtn(nr)}${boardToggle()}</div>${isPlayed(r) ? paceBar(r) : ''}</div>`;
+      <div class="ctrl">${afterRound(nr)}${boardToggle()}</div>${isPlayed(r) ? paceBar(r) : ''}</div>`;
   }
   if (s.phase === 'question') {
-    const q = r.questions.find(x => x.id === s.qid); if (!q) return '';
+    const q = r.questions.find(x => x.id === s.qid);
+    if (!q) return `<div class="card">${head}<p class="muted big" style="margin-top:8px">Deze vraag zit niet meer in de ronde.</p><div class="ctrl"><button class="btn" data-act="next">Ronde afsluiten</button></div></div>`;
     const i = r.questions.indexOf(q), last = i === r.questions.length - 1;
     return `<div class="card"><div class="qhead"><span class="eyebrow">${r.kind === 'tie' ? 'Finale · Schiftingsvraag' : `Ronde ${esc(r.n)} · vraag ${i + 1} van ${r.questions.length}`}</span><span class="row"><span class="pill${s.open ? ' red' : ''}">${s.open ? 'Teams kunnen antwoorden' : 'Gesloten'}</span>${s.open ? timerHTML(s.timer) : ''}</span></div>
       <p class="qtext">${q.e ? esc(q.e) + ' <span class="muted" style="font-size:18px">' + esc(q.hint) + '</span>' : esc(q.q)}</p>
       <p class="answer">Antwoord: ${esc(q.show)}${q.pts > 1 ? ' · 3 punten' : ''}</p>
       <div class="ctrl"><button class="btn" data-act="next">${last ? (r.kind === 'tie' ? 'Afsluiten' : 'Ronde afsluiten') : 'Volgende vraag'}</button>
       ${s.open ? '<button class="btn ghost" data-act="lock">Sluiten</button>' : '<button class="btn ghost" data-act="reopen">Heropenen</button>'}
-      ${i > 0 ? '<button class="btn ghost" data-act="prev">Vorige</button>' : ''}</div>
+      ${i > 0 ? '<button class="btn ghost" data-act="prev">Vorige</button>' : ''}${s.board ? boardToggle() : ''}</div>
       ${timerCtrl(s)}
       ${answersBlock(r, q)}</div>`;
   }
@@ -1270,15 +1306,15 @@ function juryNow() {
         : chips.map(c => markBtn(q.id, c.id, c.e, r.kind, q.opts, true)).join('')}</div>${late.join('')}</div>`;
     }
     const pts = computeBoard(S.book || {});
-    const ptsRow = r.kind === 'tie' ? '' : `<div class="row" style="margin-top:12px">${pts.map(x => `<span class="pill">${esc(tName(x.id))}: ${x.per[r.id] ?? 0}${(S.book?.jokers?.[r.id] || []).includes(x.id) ? ' (joker)' : ''}</span>`).join('')}</div>`;
+    const ptsRow = r.kind === 'tie' ? '' : `<div class="row" style="margin-top:12px">${pts.map(x => `<span class="pill">${esc(tName(x.id))}: ${x.per[r.id] ?? 0}${jokersOf(S.book, r.id).includes(x.id) ? ' (joker)' : ''}</span>`).join('')}</div>`;
     const primary = s.phase === 'review'
       ? (r.kind === 'tie' ? '<button class="btn" data-act="reveal">Oplossing tonen</button>'
         : `<button class="btn" data-act="reveal1">Oplossingen één voor één tonen</button><button class="btn ghost" data-act="reveal">Alles meteen tonen</button>`)
       : s.rq != null ? `<button class="btn" data-act="rnext">${s.rq < r.questions.length - 1 ? `Oplossing ${s.rq + 2} tonen` : 'Punten van de ronde tonen'}</button><button class="btn ghost" data-act="rall">Alles meteen tonen</button>`
-      : (r.kind === 'tie' ? '<button class="btn" data-act="finish">Eindstand tonen</button>' : roundBtn(nr));
+      : (r.kind === 'tie' ? finishBtn() : afterRound(nr));
     return `<div class="card">${head}<p class="big" style="margin-top:8px">${s.phase === 'review' ? (doubts ? `<span class="doubt">${doubts} twijfelgeval${doubts > 1 ? 'len' : ''}</span>: tik op juist of fout. Wat je niet beslist, telt niet.` : lates ? '' : 'Alles is nagekeken.') + (lates ? ` <span class="doubt">${lates} te laat ${lates > 1 ? 'binnengekomen antwoorden' : 'binnengekomen antwoord'}</span>: jij beslist of het telt.` : '') : s.rq != null ? `Op tv: oplossing ${s.rq + 1} van ${r.questions.length}, <b>${esc(r.questions[s.rq]?.show)}</b>` : 'De teams zien nu hun antwoorden en punten.'}</p>
       ${ptsRow}
-      <div class="ctrl">${primary}${boardToggle()}<button class="btn ghost" data-act="showall">${showAllRev ? 'Alleen twijfels' : 'Alle antwoorden'}</button></div>${s.phase === 'results' && s.rq == null ? paceBar(r) : ''}
+      <div class="ctrl">${primary}${boardToggle()}${r.kind === 'tie' ? '' : `<button class="btn ghost" data-act="showall">${showAllRev ? 'Alleen twijfels' : 'Alle antwoorden'}</button>`}</div>${s.phase === 'results' && s.rq == null ? paceBar(r) : ''}
       <div class="stack" style="margin-top:14px">${list || '<p class="empty">Geen twijfelgevallen. Tik op ‘Alle antwoorden’ om alles na te kijken.</p>'}</div></div>`;
   }
   if (s.phase === 'end') {
@@ -1323,7 +1359,7 @@ function juryTeams() {
 function juryScores() {
   const rows = computeBoard(S.book || {});
   const rs = rounds().filter(r => r.kind !== 'tie');
-  const jk = S.book?.jokers || {};
+  const jk = Object.fromEntries(rs.map(r => [r.id, jokersOf(S.book, r.id)]));
   return `<div class="card"><h2>Scores per ronde</h2><p class="muted" style="margin-top:6px">Een joker verdubbelt de punten van die ronde (gemarkeerd met ×2).</p><div class="scroll"><table class="sc"><thead><tr><th>Team</th><th>Totaal</th>${rs.map(r => `<th>R${r.n}</th>`).join('')}<th>Schifting</th></tr></thead><tbody>${rows.map(x => `<tr><td>${tLabel(x.id)}</td><td class="tot">${x.total}</td>${rs.map(r => `<td>${x.per[r.id] ?? 0}${(jk[r.id] || []).includes(x.id) ? ' ×2' : ''}</td>`).join('')}<td>${x.tie == null ? '–' : x.tie + ' ernaast'}</td></tr>`).join('') || `<tr><td colspan="${rs.length + 3}" class="empty">Nog geen teams.</td></tr>`}</tbody></table></div>
     <div class="ctrl">${boardToggle()}</div></div>
     <div class="card"><h2>Jokers aanpassen</h2><p class="muted" style="margin-top:6px">Tik om een joker per ronde aan of uit te zetten, bijvoorbeeld als een team te laat was.</p>${rows.map(x => `<div class="steprow">${tLabel(x.id)}<div class="steps">${rs.filter(r => r.joker).map(r => `<button data-act="jk" data-r="${r.id}" data-t="${esc(x.id)}" aria-pressed="${(jk[r.id] || []).includes(x.id)}">R${r.n}</button>`).join('')}</div></div>`).join('')}</div>`;
@@ -1462,31 +1498,51 @@ function tvPodium(s) {
 }
 
 /* ---------- events ---------- */
+/* After a click the next step often appears under the same finger: the second half of a double click must not press it. */
+const REPEAT = new Set(['tab', 'emoji', 'mc', 'tf', 'react', 'tpref', 'tadd', 'short', 'act', 'pans']);
+let lastTap = {t: 0, x: 0, y: 0};
+function doubleTap(e, a) {
+  if (!e.isTrusted) return false;
+  const p = lastTap, now = Date.now(), same = now - p.t < 500 && Math.hypot(e.clientX - p.x, e.clientY - p.y) < 24;
+  if (same && !REPEAT.has(a)) return true;
+  lastTap = {t: now, x: e.clientX, y: e.clientY};
+  return false;
+}
+/* What the jury can still do while the last answers come in. All other jury buttons are greyed out then. */
+const WHILE_BUSY = new Set(['board', 'jk', 'act', 'pans', 'mark', 'late']);
+const SCREEN_ONLY = new Set(['mode', 'tab', 'tpref', 'showall', 'snd', 'modal-no']);
+const juryReady = () => !!(owner && S.quiz && S.loaded.book && S.loaded.state);
+const canPress = a => SCREEN_ONLY.has(a) || (juryReady() && (!busy || WHILE_BUSY.has(a)));
+const greyOut = html => busy || !juryReady() ? html.replace(/(<button[^>]*? )data-act="([\w-]+)"/g, (m, x, a) => canPress(a) ? m : `${x}disabled data-act="${a}"`) : html;
+
 app.addEventListener('click', e => {
   const b = e.target.closest('[data-act]'); if (!b || b.disabled) return;
   const a = b.dataset.act, v = b.dataset.v;
-  const juryOk = owner && S.quiz && S.loaded.book && S.loaded.state;
+  if (doubleTap(e, a)) return;
   switch (a) {
     case 'mode': location.hash = v; break;
     case 'tab': juryTab = v; sched(); break;
     case 'emoji': drafts.emoji = v; sched(); break;
     case 'edit': teamEdit = true; drafts.name = S.teams[me]?.name || ''; drafts.emoji = S.teams[me]?.emoji; sched(); break;
+    case 'edit-no': teamEdit = false; S.joinMsg = null; sched(); break;
     case 'mc': if (st().open && !timeUp(st())) teamAnswer(st().qid, Number(v)); break;
     case 'tf': if (st().open && !timeUp(st())) teamAnswer(st().qid, v === '1'); break;
-    case 'tpref': timerPref = Number(v); try { localStorage.setItem('kq-timer', v); } catch (e) {} sched(); break;
+    case 'tpref': timerPref = Number(v); try { localStorage.setItem('kq-timer', v); } catch (e) {}
+      if (mode === 'jury' && juryReady() && !busy && st().open && st().phase === 'question') putState(Object.assign({}, st(), {timer: newTimer(timerPref)}));
+      sched(); break;
     case 'joker': setJoker(v || null); break;
     case 'showall': showAllRev = !showAllRev; sched(); break;
     case 'snd': snd.toggle(); sched(); break;
     case 'famedit': famOpen = true; sched(); break;
     case 'react': sendReact(v); break;
     case 'modal-no': modal = null; sched(); break;
-    case 'modal-yes': { const m = modal; modal = null; sched(); m?.run(); break; }
+    case 'modal-yes': { if (!canPress(a)) return; const m = modal; modal = null; sched(); m?.run(); break; }
     default:
-      if (!juryOk || busy) return;
+      if (!canPress(a)) return;
       if (a === 'start') startRound(v);
       else if (a === 'tadd') addTime(Number(v));
       else if (a === 'tstop') stopTimer();
-      else if (a === 'tstart') putState(Object.assign({}, st(), {timer: newTimer(Number(v))}));
+      else if (a === 'tstart') putState(Object.assign({}, st(), {board: false, timer: newTimer(Number(v))}));
       else if (a === 'stage') setStage(v);
       else if (a === 'pans') paperAnswer(b.dataset.t, b.dataset.q, b.dataset.v === 'true' ? true : b.dataset.v === 'false' ? false : Number(v));
       else if (a === 'rv') revealNext(v === 'all');
@@ -1498,7 +1554,7 @@ app.addEventListener('click', e => {
       else if (a === 'reveal') reveal(false);
       else if (a === 'reveal1') reveal(true);
       else if (a === 'rnext') nextSolution();
-      else if (a === 'rall') putState(Object.assign({}, st(), {rq: null}));
+      else if (a === 'rall') putState(Object.assign({}, st(), {rq: null, board: false}));
       else if (a === 'board') setBoard(v === '1');
       else if (a === 'finish') finish();
       else if (a === 'awards') showAwards(v === '1');
@@ -1519,7 +1575,7 @@ app.addEventListener('submit', e => {
   if (f === 'take') { S.takeMsg = window.kqTakeover(drafts.tcode || '') ? null : 'Die code klopt niet. Vraag ze opnieuw aan de quizmaster.'; sched(); }
   if (f === 'fam') { famOpen = false; saveFam(); }
   if (f === 'paper' && owner) addPaperTeam();
-  if (f === 'ans') { const inp = e.target.querySelector('input[data-qid]'); if (inp) { drafts[inp.dataset.qid] = inp.value; saveText(inp.dataset.qid, inp.dataset.kind); } }
+  if (f === 'ans') { const inp = e.target.querySelector('input[data-qid]'); if (inp && !inp.value.trim()) { S.typeMsg = 'Typ eerst een antwoord.'; sched(); } else if (inp) { drafts[inp.dataset.qid] = inp.value; saveText(inp.dataset.qid, inp.dataset.kind); } }
 });
 app.addEventListener('input', e => {
   const el = e.target;
@@ -1542,7 +1598,9 @@ app.addEventListener('change', e => {
   }
   if (el.dataset.paper && owner) {
     const n = parseNum(el.value);
-    if (el.value.trim() !== '' && isFinite(n)) paperAnswer(el.dataset.paper, el.dataset.q, n);
+    const good = el.value.trim() !== '' && isFinite(n);
+    S.numMsg = good || el.value.trim() === '' ? null : {id: el.dataset.paper, v: el.value}; sched();
+    if (good) paperAnswer(el.dataset.paper, el.dataset.q, n);
   }
 });
 setInterval(() => {

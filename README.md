@@ -20,6 +20,8 @@ Quiz-app voor een familiequiz met kerst. Elk team antwoordt op zijn eigen gsm, z
 
 - Toon de oplossingen na een ronde **één voor één**: de labels van de teams vallen op tv bij hun antwoord, daarna krijgt het juiste antwoord een strik. Elke gsm toont dan of het team juist was.
 - De knoppen op het tv-scherm (geluid, jury) verschijnen als je de muis beweegt.
+- Net na het sluiten van een vraag zijn de juryknoppen even grijs: dan komen de laatste antwoorden binnen.
+- Een dubbelklik telt als één klik, zodat je geen vraag of plaats overslaat.
 
 ## Vragen wijzigen
 

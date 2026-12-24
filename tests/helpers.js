@@ -69,7 +69,7 @@ async function world(brokers = [{}]) {
       if (init) await c.addInitScript(init);
       return c;
     },
-    async open(c, u) { const p = await c.newPage(); p.setDefaultTimeout(15000); p.on('pageerror', e => errors.push(e.message)); await p.goto(url + u); return p; },
+    async open(c, u) { const p = await c.newPage(); p.setDefaultTimeout(15000); p.on('pageerror', e => errors.push(e.message)); human(p); await p.goto(url + u); return p; },
     async jury(code) {
       const c = await w.device(), p = await w.open(c, '?oefen' + (code ? '&c=' + code : '') + '#jury');
       await p.waitForSelector('[data-act=tab]'); await p.click('[data-act=tab][data-v=teams]'); await p.waitForSelector('.kq-code');
@@ -85,6 +85,15 @@ async function world(brokers = [{}]) {
     async close() { for (const c of ctxs) await c.close().catch(() => {}); bs.forEach(b => b.close()); srv.closeAllConnections(); srv.close(); },
   };
   return w;
+}
+/* The app ignores a second click on the same spot within half a second (a double click). A person who presses the
+   next step takes longer than that, so the test does too. */
+function human(p) {
+  const click = p.click.bind(p); let last = 0;
+  p.click = async (sel, o) => {
+    if (/data-act="?(next|lock|reopen|reveal1?|rnext|rall|rv|finish|awards|lobby)\b/.test(sel)) await sleep(Math.max(0, last + 520 - Date.now()));
+    await click(sel, o); last = Date.now();
+  };
 }
 const act = (p, a, v) => p.click(`[data-act="${a}"]${v != null ? `[data-v="${v}"]` : ''}`);
 async function start(p, round, open = true) {

@@ -642,12 +642,13 @@ function showMissing() {
   g.innerHTML = card('Deze quiz vinden we niet', `Er is geen quiz met code <b>${esc(fmtCode(room.code))}</b>. Kijk de code op het tv-scherm na. Misschien moet de quizmaster het jurypaneel nog openen: dan verschijnt de quiz hier vanzelf.`,
     `<form class="stack" id="kqmf" style="margin-top:16px"><label for="kqcode3" style="font-weight:800">Andere code</label>
       <input id="kqcode3" autocomplete="off" autocapitalize="characters" spellcheck="false" style="font-size:24px;letter-spacing:.12em;text-transform:uppercase">
-      <button class="btn wide" type="submit">Deze code gebruiken</button></form>
+      <button class="btn wide" type="submit">Deze code gebruiken</button><p class="bad" id="kqmsg" style="font-weight:700" role="alert"></p></form>
       <p class="note" style="margin-top:16px">Ben je de quizmaster? <a href="${esc(pageBase())}?jury" class="lnk">Open het jurypaneel</a>.</p>`);
   g.querySelector('#kqmf').onsubmit = e => {
     e.preventDefault();
     const c = cleanCode(g.querySelector('#kqcode3').value);
     if (validCode(c)) goTeamCode(c);
+    else g.querySelector('#kqmsg').textContent = 'Die code klopt niet: het zijn 6 letters en cijfers.';
   };
 }
 addEventListener('kq-room', () => { if (store && store.isMissing()) showMissing(); else hideGate(); });
@@ -742,7 +743,7 @@ const teamLink = () => pageBase() + '?c=' + room.code;
 const shortLink = () => teamLink().replace(/^https?:\/\//, '');
 const qrCache = {};
 const qr = t => (qrCache[t] = qrCache[t] || (window.kqQR ? window.kqQR(t) : ''));
-let copiedAt = 0, offlineSince = Date.now();
+let moving = false, copiedAt = 0, offlineSince = Date.now();
 
 function netLabel(c) {
   if (c.state === 'up' && c.synced) return `<span class="ok">${esc(c.b.name)} ✓</span>`;
@@ -791,7 +792,7 @@ window.kqInvite = function () {
     <p class="note">Servers: ${store.conns.map(netLabel).join(' · ')}. Eén werkende server volstaat.</p>
     <details class="kq-more"><summary>Tv of jury op een ander toestel</summary>
       <p class="note">Open daar <b>${esc(tv.replace(/^https?:\/\//, ''))}</b> (of <b>…#jury</b>) en typ de pincode.
-      Nieuwe quiz met een nieuwe code? <button class="btn ghost small" data-kq="newcode" style="margin-left:6px">Nieuwe code maken</button></p>
+      Nieuwe quiz met een nieuwe code? <button class="btn ghost small" data-kq="newcode" style="margin-left:6px"${moving ? ' disabled' : ''}>${moving ? 'Even geduld…' : 'Nieuwe code maken'}</button></p>
     </details></div>`;
 };
 window.kqTvJoin = function (info = '') {
@@ -814,7 +815,7 @@ document.addEventListener('click', async e => {
   } else if (a === 'newcode') {
     if (confirm('Een nieuwe quiz starten met een nieuwe code? Toestellen die nu open staan, gaan vanzelf mee; teams melden zich dan opnieuw aan. De huidige quiz blijft bewaard op dit toestel.')) {
       const next = newCode();
-      b.disabled = true;
+      moving = true; b.disabled = true; b.textContent = 'Even geduld…';
       await store.moveTo(next);
       ls.set(DEMO_MODE ? 'kq-host-code-oefen' : 'kq-host-code', next);
       history.replaceState(null, '', pageBase() + (DEMO_MODE ? '?oefen' : '') + '#jury');
