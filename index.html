@@ -1700,17 +1700,16 @@ class Mqtt {
 /* ---------------- replicated document store ---------------- */
 function createStore(o) {
   const cache = new Map(), listeners = new Set(), conns = [];
-  let ready = false, saveT = null, offset = 0, netT = null;
+  let ready = false, saveT = null, offset = 0, netT = null, firstSync = 0, readyT = null;
   const samples = [];
-  const dataKey = 'kq-data-' + o.code;
-  if (o.host) {
-    try {
-      const j = JSON.parse(ls.get(dataKey) || '{}');
-      for (const [p, e] of Object.entries(j)) if (e && typeof e.v === 'number' && typeof e.w === 'string') cache.set(p, e);
-    } catch (e) {}
-  }
   const kOf = e => e.v + '|' + e.w;
   const owns = p => o.host || p === 'teams/' + o.uid || p === 'answers/' + o.uid;
+  /* The jury keeps everything on the device, a phone only its own team and answers (so a reload loses nothing). */
+  const dataKey = o.host ? 'kq-data-' + o.code : 'kq-mine-' + o.code + '-' + o.uid;
+  try {
+    const j = JSON.parse(ls.get(dataKey) || '{}');
+    for (const [p, e] of Object.entries(j)) if (owns(p) && e && typeof e.v === 'number' && typeof e.w === 'string') cache.set(p, e);
+  } catch (e) {}
 
   async function encrypt(obj) {
     const iv = rand(12);
@@ -1727,13 +1726,14 @@ function createStore(o) {
     clearTimeout(netT);
     netT = setTimeout(() => { window.dispatchEvent(new Event('kq-net')); }, 30);
   }
-  function persist() {
-    if (!o.host) return;
+  function persist(path) {
+    if (!owns(path)) return;
+    const save = () => { const j = {}; for (const [p, e] of cache) if (owns(p)) j[p] = e; ls.set(dataKey, JSON.stringify(j)); };
     clearTimeout(saveT);
-    saveT = setTimeout(() => { const j = {}; for (const [p, e] of cache) j[p] = e; ls.set(dataKey, JSON.stringify(j)); }, 300);
+    if (o.host) saveT = setTimeout(save, 300); else save();
   }
   function changed(path) {
-    persist();
+    persist(path);
     if (!ready) return;
     for (const l of listeners) if (l.match(path)) l.fire();
     if (path === 'game/room') roomCheck();
@@ -1775,7 +1775,7 @@ function createStore(o) {
     const path = topic.slice(o.prefix.length + 1);
     if (path.startsWith('sys/')) {
       if (path === 'sys/sync/' + c.cid && c.onMarker) c.onMarker();
-      else if (o.host && path.startsWith('sys/hello/') && c.synced) helloSoon(c);
+      else if (o.host && path.startsWith('sys/hello/') && path !== 'sys/hello/' + c.cid && c.synced) helloSoon(c);
       return;
     }
     if (path.startsWith('quiz/') || !payload.length) return;
@@ -1801,14 +1801,25 @@ function createStore(o) {
   }
   function synced(c) {
     heal(c);
-    if (!o.host) c.publish(o.prefix + '/sys/hello/' + c.cid, te.encode('1'), false);
-    if (!ready) {
-      ready = true;
-      for (const l of listeners) l.fire();
-      setTimeout(roomCheck, 4000);
-    }
-    if (o.host && !(cache.get('game/room') || {}).d) localWrite('game/room', {created: Date.now()});
+    c.publish(o.prefix + '/sys/hello/' + c.cid, te.encode('1'), false);
+    if (!firstSync) firstSync = Date.now();
+    tryReady();
     net();
+  }
+  /* A jury or tv device without the scores may not conclude from one server that the quiz is new: that server
+     may simply not keep anything. Give the other servers and devices time to answer first, otherwise an
+     empty scorebook would overwrite the real one. */
+  function tryReady() {
+    clearTimeout(readyT);
+    if (ready) return;
+    if (o.host && !(cache.get('game/book') || {}).d) {
+      const waited = Date.now() - firstSync, settled = conns.every(c => c.synced || c.fails > 0);
+      if (waited < 2500 || (!settled && waited < 8000)) { readyT = setTimeout(tryReady, 250); return; }
+    }
+    ready = true;
+    if (o.host && !(cache.get('game/room') || {}).d) localWrite('game/room', {created: Date.now()});
+    for (const l of listeners) l.fire();
+    setTimeout(roomCheck, 4000);
   }
   const H = {
     status: net,
@@ -2309,6 +2320,21 @@ function tvThumb(q) {
 }
 const nowT = () => (window.kqNow ? window.kqNow() : Date.now());
 
+/* ---------- numbers: 1.250 and 1 250 are thousands, 3,5 and 3.5 are decimals ---------- */
+const NUM_RE = /[1-9]\d{0,2}(?:[ .]\d{3})+(?!\d)(?:,\d+)?|\d+(?:[.,]\d+)?/;
+const THOUSANDS = /^[1-9]\d{0,2}(?:[ .]\d{3})+(?:,\d+)?$/;
+const cleanNum = v => String(v ?? '').replace(/\s+/g, ' ').replace(/[\u2212\u2013]/g, '-').trim();
+const toNum = t => Number((THOUSANDS.test(t) ? t.replace(/[ .]/g, '') : t).replace(',', '.'));
+function parseNum(v) {
+  const m = cleanNum(v).match(/^([+-]?) ?(\d[\d .,]*|[.,]\d+)$/);
+  return m ? (m[1] === '-' ? -1 : 1) * toNum(m[2].trim()) : NaN;
+}
+function findNum(v) {
+  const t = cleanNum(v), m = t.match(NUM_RE);
+  return m ? (/(^|\s)-$/.test(t.slice(0, m.index)) ? -1 : 1) * toNum(m[0]) : undefined;
+}
+const gap = (a, b) => Math.round(Math.abs(Number(a) - Number(b)) * 1e6) / 1e6;
+
 /* ---------- automatic grading ---------- */
 function norm(s) {
   return String(s).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
@@ -2334,8 +2360,7 @@ function gradeText(q, raw) {
   const v = norm(raw);
   if (!v) return false;
   if (q.num != null) {
-    const m = v.match(/-?\d+([.,]\d+)?/);
-    let n = m ? Number(m[0].replace(',', '.')) : undefined;
+    let n = findNum(raw);
     if (n === undefined) for (const w of v.split(' ')) if (w in NUMW) { n = NUMW[w]; break; }
     return n === q.num;
   }
@@ -2374,7 +2399,7 @@ function computeBoard(b) {
       per[r.id] = p; total += p;
     }
     const e = tq ? b.q?.[tq.id]?.[id] : null;
-    const tie = (e && e.v != null && e.v !== '' && isFinite(Number(e.v))) ? Math.abs(Number(e.v) - tq.num) : null;
+    const tie = (e && e.v != null && e.v !== '' && isFinite(Number(e.v))) ? gap(e.v, tq.num) : null;
     return {id, per, total, tie};
   }).sort((a, b) => b.total - a.total || ((a.tie ?? 1e9) - (b.tie ?? 1e9)));
 }
@@ -2483,13 +2508,21 @@ function lockQ(qid, b) {
 function closeThen(next) {
   const s = st();
   if (busy) return;
-  if (!(s.open && s.qid)) { next?.(); return; }
+  if (!(s.open && s.qid)) { if (lockPending()) lockAnswers(s.qid, s.shut); next?.(); return; }
   busy = true;
-  putState(Object.assign({}, s, {open: false, timer: null}));
+  const shut = nowT();
+  putState(Object.assign({}, s, {open: false, timer: null, shut}));
   setTimeout(() => {
-    const b = bookNow(); lockQ(s.qid, b); putBook(b);
+    lockAnswers(s.qid, shut);
     busy = false; sched(); next?.();
   }, 3000);
+}
+function lockAnswers(qid, shut) { const b = bookNow(); lockQ(qid, b); b.shut = shut; putBook(b); }
+/* Closed but never locked: the jury page was reloaded during the grace period. */
+function lockPending() { const s = st(); return s.phase === 'question' && !s.open && !!s.qid && !!s.shut && S.book?.shut !== s.shut; }
+function recoverLock() {
+  if (mode !== 'jury' || !owner || busy || !S.quiz || !S.loaded.book || !S.loaded.state || !S.loaded.teams || !S.loaded.answers) return;
+  if (lockPending() && nowT() - st().shut > 5000) lockAnswers(st().qid, st().shut);
 }
 const newTimer = secs => secs > 0 ? {end: Date.now() + secs * 1000, secs} : null;
 function startRound(rid) { juryTab = 'nu'; closeThen(() => doStartRound(rid)); }
@@ -2558,7 +2591,7 @@ function endRound() { closeThen(() => putState(Object.assign({}, st(), {phase: '
 function reveal() {
   const s = st(), r = roundById(s.round); if (!r) return;
   putState(Object.assign({}, s, {phase: 'results', open: false, reveal: true,
-    rev: {round: r.id, kind: r.kind, items: (r.questions || []).map((q, i) => ({id: q.id, num: i + 1, q: q.q || null, e: q.e || null, opts: q.opts || null, show: q.show, pts: q.pts || r.points || 1, quote: q.quote || null, owners: q.ownerIds || null, fooled: q.ownerIds ? famFooled(q, S.book || {}) : null}))}}));
+    rev: {round: r.id, kind: r.kind, items: (r.questions || []).map((q, i) => ({id: q.id, num: i + 1, q: q.q || null, e: q.e || null, opts: q.opts || null, show: q.show, pts: q.pts || r.points || 1, goal: q.num ?? null, quote: q.quote || null, owners: q.ownerIds || null, fooled: q.ownerIds ? famFooled(q, S.book || {}) : null}))}}));
 }
 function computeAwards(b) {
   const rows = computeBoard(b).filter(x => S.teams[x.id]), ids = rows.map(x => x.id), rs = rounds(b);
@@ -2630,6 +2663,7 @@ async function addPaperTeam() {
   const used = new Set(Object.values(S.teams).map(t => t.emoji));
   const t = {name, emoji: EMOJIS.find(e => !used.has(e)) || '📝', joinedAt: Date.now(), joker: null, paper: true};
   drafts.pname = ''; S.paperMsg = null;
+  const inp = document.getElementById('pname'); if (inp) inp.value = '';
   S.teams = Object.assign({}, S.teams, {[id]: t}); sched();
   await write('teams/' + id, ref => ref.set(t));
   await write('answers/' + id, ref => ref.set({joined: Date.now()}));
@@ -2692,8 +2726,8 @@ function saveText(qid, kind, force) {
   const s = st(); if (!force && (!s.open || s.qid !== qid || timeUp(s))) return;
   let v = (drafts[qid] ?? '').trim();
   if (kind === 'tie') {
-    v = v.replace(',', '.'); if (v === '') return;
-    const n = Number(v); if (!isFinite(n)) { S.typeMsg = 'Typ één getal, bijvoorbeeld 85.'; sched(); return; }
+    if (v === '') return;
+    const n = parseNum(v); if (!isFinite(n)) { S.typeMsg = 'Typ één getal, bijvoorbeeld 85.'; sched(); return; }
     v = n;
   } else v = v.slice(0, 120);
   S.typeMsg = null;
@@ -2726,7 +2760,8 @@ function sched() { if (!rq) rq = setTimeout(() => { rq = 0; render(); }, 16); }
 function paint(html, key) {
   const a = document.activeElement;
   const typing = a && app.contains(a) && a.tagName === 'INPUT';
-  if (typing && key === lastKey) {
+  /* Leave an answer that is being typed alone; every other screen keeps updating around the field. */
+  if (typing && (a.dataset.qid || a.dataset.fam) && key === lastKey) {
     const t = document.createElement('template'); t.innerHTML = html;
     for (const el of app.querySelectorAll('[data-live]')) {
       const n = t.content.querySelector(`[data-live="${el.dataset.live}"]`);
@@ -2735,10 +2770,10 @@ function paint(html, key) {
     return;
   }
   lastKey = key;
-  const keep = typing ? {id: a.id, s: a.selectionStart, e: a.selectionEnd} : null;
+  const keep = typing ? {id: a.id, v: a.value, s: a.selectionStart, e: a.selectionEnd} : null;
   const tpl = document.createElement('template'); tpl.innerHTML = html;
   morphChildren(app, tpl.content);
-  if (keep?.id) { const n = document.getElementById(keep.id); if (n) { n.focus(); try { n.setSelectionRange(keep.s, keep.e); } catch (e) {} } }
+  if (keep?.id) { const n = document.getElementById(keep.id); if (n && n !== a) { n.value = keep.v; n.focus(); try { n.setSelectionRange(keep.s, keep.e); } catch (e) {} } }
 }
 function render() {
   document.body.style.background = '';
@@ -3066,14 +3101,14 @@ function statusText(qid, kind, saved) {
   const has = saved != null && saved !== '';
   if (kind === 'mc' || kind === 'tf') return has ? `<span class="ok fx-pop" data-k="sv-${esc(String(saved))}">✓ Opgeslagen: ${esc(fmtV(kind, st().pub?.opts, saved))}</span>` : '<span class="muted">Tik op jullie antwoord.</span>';
   const d = drafts[qid];
-  if (d != null && d.trim() !== '' && !sameV(kind === 'tie' ? Number(d.replace(',', '.')) : d.trim(), saved)) return '<span class="doubt">Nog niet verstuurd: dat gebeurt vanzelf als je stopt met typen.</span>';
+  if (d != null && d.trim() !== '' && !sameV(kind === 'tie' ? parseNum(d) : d.trim(), saved)) return '<span class="doubt">Nog niet verstuurd: dat gebeurt vanzelf als je stopt met typen.</span>';
   return has ? `<span class="ok fx-pop" data-k="sv-${esc(String(saved))}">✓ Opgeslagen: ${esc(String(saved))}</span>` : '<span class="muted">Nog geen antwoord.</span>';
 }
 function teamResults(s) {
   const rev = s.rev || {items: []}, pub = s.pub || {};
   if (rev.kind === 'tie') {
     const it = rev.items[0], e = S.book?.q?.[it.id]?.[me];
-    const d = e && isFinite(Number(e.v)) ? Math.abs(Number(e.v) - Number(String(it.show).replace(/\D/g, ''))) : null;
+    const d = e && isFinite(Number(e.v)) ? gap(e.v, it.goal ?? String(it.show).replace(/\D/g, '')) : null;
     return `<div class="card"><p class="eyebrow">Schiftingsvraag</p><h2 style="margin-top:6px">${esc(it.show)}</h2><p class="big" style="margin-top:8px">${e ? `Jullie gokten <b>${esc(e.v)}</b>${d != null ? `: ${d} ernaast.` : '.'}` : 'Jullie gaven geen getal.'}</p></div>`;
   }
   let pts = 0;
@@ -3132,7 +3167,7 @@ function answersBlock(r, q) {
     if (paper && r.kind === 'tf') pin = `<div class="pans"><button data-act="pans" data-t="${esc(id)}" data-q="${esc(q.id)}" data-v="true" aria-pressed="${cur === true}">Waar</button><button data-act="pans" data-t="${esc(id)}" data-q="${esc(q.id)}" data-v="false" aria-pressed="${cur === false}">Niet waar</button></div>`;
     if (paper && r.kind === 'tie') pin = `<div class="pans"><input class="pnum" id="pt-${esc(id)}" data-paper="${esc(id)}" data-q="${esc(q.id)}" inputmode="decimal" value="${esc(cur ?? '')}" aria-label="Getal van ${esc(tName(id))}" placeholder="Getal"></div>`;
     if (paper && r.kind === 'open') pin = '<div class="v">Op papier: tik op de beoordeling.</div>';
-    return `<div class="arow"><div>${tLabel(id)}${paper ? '<span class="tag">papier</span>' : ''}<div class="v">${e ? esc(fmtV(r.kind, q.opts, e.v) || 'Geen antwoord, wel punt gegeven') : '<span class="empty">nog niets</span>'}</div>${pin}</div>${r.kind === 'tie' ? (e && e.v != null ? `<span class="pill">${isFinite(Number(e.v)) ? Math.abs(Number(e.v) - q.num) + ' ernaast' : '?'}</span>` : '') : markBtn(q.id, id, e, r.kind, q.opts)}</div>`;
+    return `<div class="arow"><div>${tLabel(id)}${paper ? '<span class="tag">papier</span>' : ''}<div class="v">${e ? esc(fmtV(r.kind, q.opts, e.v) || 'Geen antwoord, wel punt gegeven') : '<span class="empty">nog niets</span>'}</div>${pin}</div>${r.kind === 'tie' ? (e && e.v != null ? `<span class="pill">${isFinite(Number(e.v)) ? gap(e.v, q.num) + ' ernaast' : '?'}</span>` : '') : markBtn(q.id, id, e, r.kind, q.opts)}</div>`;
   }).join('')}</div>`;
 }
 function timerCtrl(s) {
@@ -3194,7 +3229,7 @@ function juryNow() {
       const show = r.kind === 'tie' || showAllRev || chips.some(c => c.e && effOk(c.e) === null);
       if (!show) continue;
       list += `<div class="qrev"><div><b>${r.questions.indexOf(q) + 1}. ${esc(q.e || q.q)}</b><div class="answer" style="font-size:15px;margin-top:2px">${esc(q.show)}</div></div><div class="chips">${r.kind === 'tie'
-        ? chips.map(c => `<span class="chip">${esc(tName(c.id))} <span class="cv">${c.e ? esc(c.e.v) + ' · ' + Math.abs(Number(c.e.v) - q.num) + ' ernaast' : '—'}</span></span>`).join('')
+        ? chips.map(c => `<span class="chip">${esc(tName(c.id))} <span class="cv">${c.e ? esc(c.e.v) + ' · ' + gap(c.e.v, q.num) + ' ernaast' : '—'}</span></span>`).join('')
         : chips.map(c => markBtn(q.id, c.id, c.e, r.kind, q.opts, true)).join('')}</div></div>`;
     }
     const pts = computeBoard(S.book || {});
@@ -3393,11 +3428,12 @@ app.addEventListener('input', e => {
 app.addEventListener('change', e => {
   const el = e.target;
   if (el.dataset.paper && owner) {
-    const n = Number(String(el.value).replace(',', '.'));
+    const n = parseNum(el.value);
     if (el.value.trim() !== '' && isFinite(n)) paperAnswer(el.dataset.paper, el.dataset.q, n);
   }
 });
 setInterval(() => {
+  recoverLock();
   const s = S.state, t = s?.timer;
   for (const el of app.querySelectorAll('[data-timer]')) {
     const l = left(t); if (l == null) continue;
