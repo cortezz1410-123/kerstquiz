@@ -542,7 +542,7 @@ function gateEl() {
   return g;
 }
 function hideGate() { const g = document.getElementById('kqgate'); if (g) g.remove(); }
-const card = (title, sub, form) => `<div class="wrap"><div class="card"><p class="eyebrow">De Grote Familie Kerstquiz</p><h2 style="margin-top:6px">${title}</h2><p class="muted" style="margin-top:8px">${sub}</p>${form}</div></div>`;
+const card = (title, sub, form) => `<div class="wrap"><h1 class="title"><span>De Grote Familie</span> <span>Kerstquiz</span></h1><div class="card"><h2>${title}</h2><p class="muted" style="margin-top:8px">${sub}</p>${form}</div></div>`;
 
 function askPin(isTv, needCode, codeHint) {
   return new Promise(resolve => {
@@ -558,7 +558,7 @@ function askPin(isTv, needCode, codeHint) {
           <button class="btn wide" type="submit" style="margin-top:10px">Openen</button>
           ${msg ? `<p class="bad" style="font-weight:700" role="alert">${esc(msg)}</p>` : ''}
         </form>
-        <p class="note" style="margin-top:16px">Speel je mee als team? <a href="${esc(pageBase())}" style="color:var(--gold)">Ga naar de teampagina</a>.</p>`);
+        <p class="note" style="margin-top:16px">Speel je mee als team? <a href="${esc(pageBase())}" class="lnk">Ga naar de teampagina</a>.</p>`);
       const f = g.querySelector('#kqpinf');
       g.querySelector('#kqpin').focus();
       f.onsubmit = async e => {
@@ -585,7 +585,7 @@ function askCode(msg) {
         <button class="btn wide" type="submit" style="margin-top:10px">Verder</button>
         ${msg ? `<p class="bad" style="font-weight:700" role="alert">${esc(msg)}</p>` : ''}
       </form>
-      <p class="note" style="margin-top:16px">Ben je de quizmaster? <a href="${esc(pageBase())}?jury" style="color:var(--gold);font-weight:800">Open het jurypaneel</a>.</p>`);
+      <p class="note" style="margin-top:16px">Ben je de quizmaster? <a href="${esc(pageBase())}?jury" class="lnk">Open het jurypaneel</a>.</p>`);
     g.querySelector('#kqcode2').focus();
     g.querySelector('#kqcodef').onsubmit = e => {
       e.preventDefault();
@@ -602,7 +602,7 @@ function showMissing() {
     `<form class="stack" id="kqmf" style="margin-top:16px"><label for="kqcode3" style="font-weight:800">Andere code</label>
       <input id="kqcode3" autocomplete="off" autocapitalize="characters" spellcheck="false" style="font-size:24px;letter-spacing:.12em;text-transform:uppercase">
       <button class="btn wide" type="submit">Deze code gebruiken</button></form>
-      <p class="note" style="margin-top:16px">Ben je de quizmaster? <a href="${esc(pageBase())}?jury" style="color:var(--gold);font-weight:800">Open het jurypaneel</a>.</p>`);
+      <p class="note" style="margin-top:16px">Ben je de quizmaster? <a href="${esc(pageBase())}?jury" class="lnk">Open het jurypaneel</a>.</p>`);
   g.querySelector('#kqmf').onsubmit = e => {
     e.preventDefault();
     const c = cleanCode(g.querySelector('#kqcode3').value);
@@ -745,8 +745,8 @@ window.kqInvite = function () {
 window.kqTvJoin = function (info = '') {
   if (!room) return '';
   return `<div class="kq-tvjoin"><div class="kq-qr">${qr(teamLink())}</div>
-    <div class="stack"><p class="tvsub">Scan de QR-code met je gsm of surf naar</p><p class="kq-url">${esc(shortLink())}</p>
-    <p class="tvsub">Quizcode</p><p class="kq-bigcode">${esc(fmtCode(room.code))}</p><div class="kq-tvinfo">${info}</div></div></div>`;
+    <div><p class="tvsub">Scan met je gsm, of surf naar</p><p class="kq-url">${esc(pageBase().replace(/^https?:\/\//, ''))}</p>
+    <p class="tvsub">en typ deze code</p><p class="kq-bigcode">${esc(fmtCode(room.code))}</p>${info}</div></div>`;
 };
 
 document.addEventListener('click', async e => {
@@ -769,22 +769,4 @@ document.addEventListener('click', async e => {
 });
 setInterval(() => { if (store && !store.online()) window.dispatchEvent(new Event('kq-net')); }, 2000);
 
-const css = document.createElement('style');
-css.textContent = `
-.kq-gate{position:fixed;inset:0;z-index:50;background:var(--bg);overflow:auto}
-html.kq-demo body::after{content:'Oefenquiz';position:fixed;left:10px;bottom:10px;z-index:60;background:var(--gold);color:#0E2B23;font-weight:800;font-size:13px;border-radius:999px;padding:4px 12px;pointer-events:none}
-.kq-invrow{display:flex;gap:18px;align-items:center;flex-wrap:wrap;margin-top:14px}
-.kq-qr{background:#fff;border-radius:14px;padding:6px;line-height:0;flex:none}
-.kq-inv .kq-qr{width:156px}
-.kq-qr svg{width:100%;height:auto;display:block}
-.kq-code{font-family:Fredoka,Verdana,sans-serif;font-size:28px;font-weight:600;letter-spacing:.08em;color:var(--gold);margin-left:6px}
-.kq-link{font-weight:700;word-break:break-all;font-size:15px}
-.kq-more{margin-top:12px}.kq-more summary{cursor:pointer;font-weight:800;color:var(--soft)}
-.kq-tvjoin{display:flex;gap:clamp(20px,3vw,56px);align-items:center;flex-wrap:wrap;margin-top:clamp(8px,1.5vw,24px)}
-.kq-tvjoin .kq-qr{width:clamp(160px,min(22vw,31vh),380px);padding:10px}
-.kq-tvinfo{margin-top:clamp(4px,0.8vh,14px)}
-.kq-url{font-family:Fredoka,Verdana,sans-serif;font-size:clamp(20px,min(2.6vw,4.4vh),48px);font-weight:600;word-break:break-all}
-.kq-bigcode{font-family:Fredoka,Verdana,sans-serif;font-size:clamp(36px,min(6vw,10vh),110px);font-weight:600;letter-spacing:.1em;color:var(--gold);line-height:1}
-`;
-document.head.appendChild(css);
 })();

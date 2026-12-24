@@ -13,6 +13,9 @@ Quiz-app voor een familiequiz met kerst. Elk team antwoordt op zijn eigen gsm, z
 - Valt een gsm uit? Open op een andere gsm de teamlink en typ de **overnamecode**. Die staat in het jurypaneel bij Teams.
 - Kwam een antwoord te laat binnen, dan staat er bij de jury een knop **Toch meetellen**.
 
+- Toon de oplossingen na een ronde **één voor één**: de labels van de teams vallen op tv bij hun antwoord, daarna krijgt het juiste antwoord een strik. Elke gsm toont dan of het team juist was.
+- De knoppen op het tv-scherm (geluid, jury) verschijnen als je de muis beweegt.
+
 ## Vragen wijzigen
 
 1. Open `vragen.html` achter de link van de quiz en typ de pincode.
@@ -42,6 +45,8 @@ Extra velden: `img` (foto), `pts` (punten), `dbt` (antwoorden die de jury moet b
 | `js/app.js` | spelverloop, punten en alle schermen |
 | `js/beheer.js` | de pagina `vragen.html` |
 | `js/qr.js` | QR-code |
+| `css/quiz.css` | alle stijlen en animaties; `.p0` tot `.p7` zijn de inpakpapieren van antwoorden, teams en rondes |
+| `fonts` | de lettertypes Shrikhand en Rubik |
 
 Alles wat tijdens de quiz over de (openbare) servers gaat, is versleuteld met een sleutel uit de quizcode. Jury- en tv-schermen aanvaarden scores alleen van toestellen waarop de pincode gebruikt is.
 
@@ -56,5 +61,7 @@ npm install
 npx playwright install chromium
 npm test
 ```
+
+Lettertypes: Shrikhand en Rubik, SIL Open Font License (zie `fonts`).
 
 QR-code: QRCode for JavaScript, Copyright (c) 2009 Kazuhiko Arase, MIT-licentie.

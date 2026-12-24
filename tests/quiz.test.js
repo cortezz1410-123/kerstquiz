@@ -152,6 +152,23 @@ describe('quiz in de browser', {concurrency: 4}, () => {
     await start(h.p, 'dt');
     for (const [i, x] of [['1.250', '1250'], ['12 500', '12500'], ['3,5', '3.5']]) { await t.p.fill('#ans-dtq', i); await t.p.click('[data-form=ans] button'); await sleep(400); assert.ok((await t.p.textContent('.status')).trim().endsWith(': ' + x)); }
   });
+  test('oplossingen één voor één: gsm verklapt niets te vroeg, scorebord telt op', [{}], async w => {
+    const h = await w.jury(), a = await w.team(h.code, 'A'), b = await w.team(h.code, 'B'), tv = await w.open(h.c, '?oefen#tv'); await sleep(400); await start(h.p, 'd1');
+    for (const [x, y] of [[1, 0], [2, 2], [2, 2]]) { await a.p.waitForSelector('.opts:not(.picked)'); await b.p.waitForSelector('.opts:not(.picked)'); await mc(a.p, x); await mc(b.p, y); await sleep(200); await act(h.p, 'next'); await sleep(3400); }
+    assert.doesNotMatch(await text(a.p) + await text(b.p), /Juist|fout/);
+    await act(h.p, 'reveal1'); await a.p.waitForSelector('text=Juist!'); await b.p.waitForSelector('text=Helaas, fout');
+    assert.match(await tv.textContent('.rcol.yes'), /A.*B.*8/s); assert.match(await tv.textContent('.rcol.no'), /B.*A.*6/s);
+    await act(h.p, 'rnext'); await tv.waitForSelector('text=Oplossing 2 van 3'); await act(h.p, 'rnext'); await act(h.p, 'rnext'); await tv.waitForSelector('text=De oplossingen');
+    await act(h.p, 'board', '1'); await sleep(2000); assert.deepEqual(await tv.$$eval('.tvrow .pt', e => e.map(x => x.textContent)), ['3', '2']);
+  });
+  test('tv-beeld past, ook met tien teams', [{}], async w => {
+    const h = await w.jury(), t = await Promise.all(Array.from({length: 10}, (_, i) => w.team(h.code, 'Een lange teamnaam ' + i)));
+    const tv = await w.open(h.c, '?oefen#tv'); await tv.setViewportSize({width: 1280, height: 720}); await sleep(3000);
+    const fits = async what => assert.deepEqual(await tv.$$eval('.tv .tchip, .tv .tvopt, .tv .sheet, .tv .tvrow', e => e.filter(x => { const b = x.getBoundingClientRect(); return b.top < -2 || b.left < -2 || b.right > innerWidth + 2 || b.bottom > innerHeight + 2; }).map(x => x.textContent)), [], what);
+    await fits('lobby'); await start(h.p, 'd1'); await sleep(1800); await fits('vraag');
+    await Promise.all(t.map(x => mc(x.p, 1))); for (let i = 0; i < 3; i++) { await sleep(200); await act(h.p, 'next'); } await sleep(3400);
+    await act(h.p, 'reveal1'); await sleep(3300); await fits('oplossing'); await act(h.p, 'board', '1'); await sleep(2500); await fits('tussenstand');
+  });
   test('servertest', [{}], async w => {
     const p = await w.open(await w.device(), '?diag'); await p.waitForSelector('#kqdiag[data-ok="1"]'); await p.reload(); await p.waitForSelector('#kqdiag[data-kept="1"]');
   });
