@@ -169,6 +169,16 @@ describe('quiz in de browser', {concurrency: 8}, () => {
     await Promise.all(t.map(x => mc(x.p, 1))); for (let i = 0; i < 3; i++) { await sleep(200); await act(h.p, 'next'); } await sleep(3400);
     await act(h.p, 'reveal1'); await sleep(3300); await fits('oplossing'); await act(h.p, 'board', '1'); await sleep(2500); await fits('tussenstand');
   });
+  test('tv en gsm nemen de kleur van de ronde over, het jurypaneel niet', [{}], async w => {
+    const h = await w.jury(), a = await w.team(h.code, 'Rendieren'), tv = await w.open(h.c, '?oefen#tv');
+    const theme = p => p.evaluate(() => document.documentElement.dataset.theme || ''), wait = (p, t) => p.waitForFunction(x => (document.documentElement.dataset.theme || '') === x, t);
+    assert.deepEqual([await theme(tv), await theme(a.p)], ['', '']);
+    for (const [r, t] of [['d1', 'wereld'], ['d2', 'belgie'], ['dt', 'finale']]) {
+      await start(h.p, r); await wait(tv, t); await wait(a.p, t); assert.equal(await theme(h.p), '');
+      await tv.waitForSelector(`.scene[data-k="scene-${t}"]`); assert.equal(await tv.locator('.scene').count(), 1);
+    }
+    await act(h.p, 'next'); await sleep(3500); await act(h.p, 'board', '1'); await wait(tv, '');
+  });
   test('vraag sluit vanzelf zodra elk team gekozen heeft, en de volgende komt meteen', [{}], async w => {
     const h = await w.jury(), a = await w.team(h.code, 'A'), b = await w.team(h.code, 'B'); await sleep(400); await start(h.p, 'd1');
     await a.p.waitForSelector('.opts'); await mc(a.p, 1); await sleep(4500);

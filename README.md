@@ -41,6 +41,8 @@ Doe dit niet tijdens een quiz. Bewaar de leesbare vragen nooit op GitHub.
 
 Extra velden: `img` (foto), `pts` (punten), `dbt` (antwoorden die de jury moet beoordelen) en `res: true` (reservevraag, valt weg bij 'Kort spelen'). Elk `id` komt maar één keer voor.
 
+Elke ronde krijgt vanzelf een kleur en een tekening, volgens haar nummer. Wil je een andere, zet dan `theme` bij de ronde: `wereld`, `belgie`, `potlood`, `film`, `tafel`, `zuurstok`, `ijs`, `familie` of `finale`.
+
 ## Hoe het werkt
 
 | Bestand | Inhoud |
@@ -48,9 +50,10 @@ Extra velden: `img` (foto), `pts` (punten), `dbt` (antwoorden die de jury moet b
 | `js/vragen.js` | de versleutelde vragen en antwoorden |
 | `js/net.js` | verbinding, versleuteling, opslag, pincode en quizcode |
 | `js/app.js` | spelverloop, punten en alle schermen |
+| `js/thema.js` | per ronde een thema met een eigen tekening; de kleuren staan in `css/quiz.css` bij `[data-theme]` |
 | `js/beheer.js` | de pagina `vragen.html` |
 | `js/qr.js` | QR-code |
-| `css/quiz.css` | alle stijlen en animaties; `.p0` tot `.p7` zijn de inpakpapieren van antwoorden, teams en rondes |
+| `css/quiz.css` | alle stijlen en animaties; `.p0` tot `.p7` zijn de inpakpapieren van antwoorden en teams |
 | `fonts` | de lettertypes Shrikhand en Rubik |
 
 Alles wat tijdens de quiz over de (openbare) servers gaat, is versleuteld met een sleutel uit de quizcode. Jury- en tv-schermen aanvaarden scores alleen van toestellen waarop de pincode gebruikt is.
